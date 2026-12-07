@@ -15,9 +15,9 @@ build:
 	$(C3C) build
 
 clean:
-	@rm -rf $(BUILD_DIR) data/
+	@rm -rf $(BUILD_DIR)
 	$(C3C) clean
-	@echo "Build artifacts and temporary data cleaned."
+	@echo "Build artifacts cleaned. Server data was not changed."
 
 test:
 	@mkdir -p $(BUILD_DIR)
@@ -44,4 +44,4 @@ help:
 	@echo "  make bench   : Run microbenchmarks"
 	@echo "  make run     : Boot server with local data directory on port 9000"
 	@echo "  make verify  : Execute hard verification pass"
-	@echo "  make clean   : Remove build artifacts and temporary test data"
+	@echo "  make clean   : Remove build artifacts without touching server data"
