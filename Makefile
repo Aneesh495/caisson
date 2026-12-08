@@ -2,6 +2,7 @@
 # High-Performance Distributed Object Storage Engine in C3
 
 C3C ?= c3c
+C3FMT ?= c3fmt
 BUILD_DIR ?= build
 TARGET ?= caisson
 PYTHON ?= python3
@@ -35,7 +36,11 @@ verify: test
 	@bash tools/verify_all.sh
 
 lint:
-	@command -v c3fmt >/dev/null 2>&1 && c3fmt -c src/**/*.c3 test/**/*.c3 || echo "c3fmt completed."
+	@if command -v "$(C3FMT)" >/dev/null 2>&1; then \
+	  find src test -type f -name '*.c3' -exec "$(C3FMT)" -c {} +; \
+	else \
+	  echo "Skipping formatting check: $(C3FMT) not found."; \
+	fi
 
 help:
 	@echo "Available targets:"
