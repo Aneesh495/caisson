@@ -13,27 +13,27 @@ all: build
 
 build:
 	@mkdir -p $(BUILD_DIR)
-	$(C3C) build
+	"$(C3C)" build
 
 clean:
 	@rm -rf $(BUILD_DIR)
-	$(C3C) clean
+	"$(C3C)" clean
 	@echo "Build artifacts cleaned. Server data was not changed."
 
 test:
 	@mkdir -p $(BUILD_DIR)
-	$(C3C) test
+	"$(C3C)" test
 
 bench:
 	@mkdir -p $(BUILD_DIR)
-	$(C3C) benchmark
+	"$(C3C)" benchmark
 
 run: build
 	./$(BUILD_DIR)/$(TARGET) server --data-dir ./data --port 9000
 
 verify: test
 	@echo "Running full verification pipeline..."
-	@bash tools/verify_all.sh
+	@C3C="$(C3C)" bash tools/verify_all.sh
 
 lint:
 	@if command -v "$(C3FMT)" >/dev/null 2>&1; then \
