@@ -7,14 +7,15 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
-C3C="${HOME}/.local/bin/c3c"
-if ! command -v "$C3C" &> /dev/null; then
-    if command -v c3c &> /dev/null; then
+if [ -z "${C3C:-}" ]; then
+    C3C="${HOME}/.local/bin/c3c"
+    if ! command -v "$C3C" >/dev/null 2>&1; then
         C3C="c3c"
-    else
-        echo "[ERROR] c3c compiler not found in ~/.local/bin or PATH"
-        exit 1
     fi
+fi
+if ! command -v "$C3C" >/dev/null 2>&1; then
+    printf '[ERROR] C3 compiler not found: %s\n' "$C3C" >&2
+    exit 1
 fi
 
 echo "================================================================================"
