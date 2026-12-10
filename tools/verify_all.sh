@@ -85,11 +85,15 @@ python3 tools/benchmark.py "http://127.0.0.1:$TEST_PORT"
 # 7. Forensic WAL Inspection Pass
 echo ""
 echo "[PASS 7/7] Testing forensic WAL log inspector on runtime data..."
-DATA_FILE=$(find "$TEST_DATA_DIR" -name "*.data" | head -n 1)
-if [ -n "$DATA_FILE" ] && [ -f "$DATA_FILE" ]; then
-    ./build/caisson inspect "$DATA_FILE"
-    echo "  OK: Forensic WAL inspection passed with valid checksums."
+# A fresh Bitcask store opens its initial segment directly inside TEST_DATA_DIR.
+# The integration workload must populate it before the WAL check can count.
+DATA_FILE="$TEST_DATA_DIR/000000.data"
+if [ ! -s "$DATA_FILE" ] || [ ! -f "$DATA_FILE" ]; then
+    echo "[FAIL] No non-empty WAL segment was written: $DATA_FILE" >&2
+    exit 1
 fi
+./build/caisson inspect "$DATA_FILE"
+echo "  OK: Forensic WAL inspection passed with valid checksums."
 
 echo ""
 echo "================================================================================"
