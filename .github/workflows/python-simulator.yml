@@ -1,0 +1,14 @@
+name: Python erasure recovery simulator
+on:
+  push:
+    paths: ["tools/cluster_sim.py", "tools/test_cluster_sim.py", ".github/workflows/python-simulator.yml"]
+  pull_request:
+    paths: ["tools/cluster_sim.py", "tools/test_cluster_sim.py", ".github/workflows/python-simulator.yml"]
+permissions:
+  contents: read
+jobs:
+  recovery:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 tools/test_cluster_sim.py

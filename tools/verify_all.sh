@@ -59,6 +59,7 @@ echo "  OK: Microbenchmarks completed."
 echo ""
 echo "[PASS 5/7] Running cluster fault injection and quorum simulator..."
 python3 tools/cluster_sim.py
+python3 tools/test_cluster_sim.py
 echo "  OK: Cluster fault recovery verified."
 
 # 6. Live Daemon S3 REST Integration Suite
