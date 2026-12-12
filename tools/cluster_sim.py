@@ -134,7 +134,8 @@ def run_simulation():
     for d in range(K):
         reconstructed_bytes.extend(reconstructed_data[d])
 
-    assert bytes(reconstructed_bytes) == payload, "Reconstruction integrity failed!"
+    if bytes(reconstructed_bytes) != payload:
+        raise RuntimeError("Reconstruction integrity failed!")
     print(f"[4/4] Self-Healing Complete: Reconstructed data is 100% bit-identical to original.")
 
     # 4. Quorum Analysis
