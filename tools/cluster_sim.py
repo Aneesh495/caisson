@@ -1,13 +1,12 @@
 #!/usr/bin/env python3
 """
 Distributed cluster fault injection, Reed-Solomon auto-healing, and quorum simulator.
-Verifies failure domain isolation, Cauchy matrix reconstruction, and linearizability.
+Verifies failure domain isolation, Cauchy matrix reconstruction, and quorum overlap.
 
 Part of the Caisson distributed object storage engine.
 """
 
-import sys
-import os
+import argparse
 import random
 
 # Galois Field GF(2^8) reference table generators
@@ -67,15 +66,21 @@ def invert_matrix_gf(mat, n):
                         inv[r][c] ^= gf_mul(factor, inv[i][c])
     return inv
 
-def run_simulation():
+def run_simulation(lost_shards=(0, 4)):
+    K = 4
+    M = 2
+    N = K + M
+    lost_shards = tuple(lost_shards)
+    if len(lost_shards) > M or len(set(lost_shards)) != len(lost_shards):
+        raise ValueError("lost shard indices must be unique and at most two")
+    if any(index < 0 or index >= N for index in lost_shards):
+        raise ValueError("lost shard indices must be between 0 and 5")
+
     print("\n" + "=" * 70)
     print("      CAISSON CLUSTER FAULT INJECTION & REED-SOLOMON SIMULATOR")
     print("=" * 70)
 
     # 1. Setup Cauchy generator matrix for RS(4, 2)
-    K = 4
-    M = 2
-    N = K + M
 
     # Identity for top K rows
     gen = [[1 if i == j else 0 for j in range(K)] for i in range(K)]
@@ -110,12 +115,12 @@ def run_simulation():
 
     print(f"[2/4] Successfully striped {len(payload)}B into 4 data shards and 2 parity shards.")
 
-    # 3. Inject dual drive faults (Drive 1 bit-rot + Drive 4 complete crash)
-    corrupted_shards = [0, 4] # Shard 0 (Data 0) and Shard 4 (Parity 0)
-    print(f"[3/4] Fault Injection: Corrupting Data Shard 0 and crashing Parity Shard 0.")
-
-    # Surviving shards: 1, 2, 3, 5 (4 surviving shards >= K=4)
-    surviving_indices = [1, 2, 3, 5]
+    # 3. Decode from any K available shards. Erasures are supplied, not detected.
+    missing = set(lost_shards)
+    for index in missing:
+        shards[index] = None
+    print("[3/4] Missing shard indices: " + (", ".join(map(str, sorted(missing))) or "none"))
+    surviving_indices = [index for index in range(N) if index not in missing][:K]
     sub_matrix = [gen[idx] for idx in surviving_indices]
     inv_sub = invert_matrix_gf(sub_matrix, K)
 
@@ -145,12 +150,19 @@ def run_simulation():
     print(f"  Total Nodes (N):   {N}")
     print(f"  Write Quorum (W):  {W}")
     print(f"  Read Quorum (R):   {R}")
-    print(f"  Overlap Rule:      W + R = {W + R} > N ({N}) -> Linearizable Read-After-Write Guaranteed.")
-    print("  Split-Brain Guard: Max partition size = 3 < W (4) -> No split-brain divergence.")
+    print(f"  Overlap Rule:      W + R = {W + R} > N ({N}) -> read and write quorums intersect.")
+    print("  Split-Brain Guard: In a 3/3 split, neither half can form a write quorum.")
 
     print("\n" + "=" * 70)
     print("         CLUSTER SIMULATION VERIFICATION: SUCCESS (0 ERRORS)")
     print("=" * 70 + "\n")
 
 if __name__ == "__main__":
-    run_simulation()
+    parser = argparse.ArgumentParser(description="Verify Caisson Reed-Solomon erasure recovery")
+    parser.add_argument("--lost-shards", nargs="+", type=int, default=(0, 4),
+                        help="one or two distinct missing shard indices out of 0 through 5")
+    options = parser.parse_args()
+    try:
+        run_simulation(options.lost_shards)
+    except ValueError as error:
+        parser.error(str(error))
