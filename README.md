@@ -166,6 +166,12 @@ Caisson serves a single-page dark-theme operational dashboard directly from the 
 
 ---
 
+To check a particular pair of missing shards without building the native server,
+run `python3 tools/cluster_sim.py --lost-shards 1 2` from the repository root.
+The simulator reconstructs the original bytes using the surviving shards. It assumes
+the missing indices are known; it does not detect silent corruption or prove
+distributed consistency.
+
 ## Project Structure
 
 ```text
