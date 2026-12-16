@@ -28,10 +28,12 @@ class BenchmarkRunner:
 
     def run_workload(self, name, method, payload, num_requests, concurrency):
         latencies = []
+        transferred_bytes = 0
         lock = threading.Lock()
         counter = [0]
 
         def worker():
+            nonlocal transferred_bytes
             while True:
                 with lock:
                     if counter[0] >= num_requests:
@@ -44,10 +46,11 @@ class BenchmarkRunner:
                 try:
                     req = urllib.request.Request(url, data=payload if method == "PUT" else None, method=method)
                     with urllib.request.urlopen(req) as resp:
-                        resp.read()
+                        response_bytes = len(resp.read())
                     elapsed = (time.perf_counter() - t0) * 1000.0 # ms
                     with lock:
                         latencies.append(elapsed)
+                        transferred_bytes += len(payload or b"") if method == "PUT" else response_bytes
                 except Exception as e:
                     pass
 
@@ -69,7 +72,7 @@ class BenchmarkRunner:
         p99 = latencies[min(int(count * 0.99), count - 1)]
         avg = statistics.mean(latencies)
         rps = count / total_time
-        mb_sec = (count * len(payload or b"")) / (1024.0 * 1024.0 * total_time)
+        mb_sec = transferred_bytes / (1024.0 * 1024.0 * total_time)
 
         return {
             "name": name,
@@ -116,7 +119,7 @@ def main():
     r = bench.run_workload("64KB Objects GET", "GET", payload_64k, 200, 8)
     if r: results.append(r)
 
-    print(f"{'Workload':<20} | {'Req/s':>9} | {'Throughput':>12} | {'Avg (ms)':>9} | {'p50 (ms)':>9} | {'p95 (ms)':>9} | {'p99 (ms)':>9}")
+    print(f"{'Workload':<20} | {'Req/s':>9} | {'MiB/s':>12} | {'Avg (ms)':>9} | {'p50 (ms)':>9} | {'p95 (ms)':>9} | {'p99 (ms)':>9}")
     print("-" * 92)
     for res in results:
         print(f"{res['name']:<20} | {res['rps']:>9.1f} | {res['mb_sec']:>9.2f} MB/s | {res['avg']:>9.2f} | {res['p50']:>9.2f} | {res['p95']:>9.2f} | {res['p99']:>9.2f}")
