@@ -100,30 +100,28 @@ def main():
     print(f"Target: {url}\n")
 
     results = []
-
-    # 1. 1KB Small Objects PUT
-    payload_1k = b"X" * 1024
-    r = bench.run_workload("1KB Objects PUT", "PUT", payload_1k, 500, 8)
-    if r: results.append(r)
-
-    # 2. 1KB Small Objects GET
-    r = bench.run_workload("1KB Objects GET", "GET", payload_1k, 500, 8)
-    if r: results.append(r)
-
-    # 3. 64KB Medium Objects PUT
-    payload_64k = b"M" * 65536
-    r = bench.run_workload("64KB Objects PUT", "PUT", payload_64k, 200, 8)
-    if r: results.append(r)
-
-    # 4. 64KB Medium Objects GET
-    r = bench.run_workload("64KB Objects GET", "GET", payload_64k, 200, 8)
-    if r: results.append(r)
+    incomplete = False
+    for label, payload, count in (
+        ("1KB", b"X" * 1024, 500),
+        ("64KB", b"M" * 65536, 200),
+    ):
+        for method in ("PUT", "GET"):
+            name = f"{label} Objects {method}"
+            result = bench.run_workload(name, method, payload, count, 8)
+            succeeded = result["count"] if result else 0
+            if succeeded != count:
+                print(f"{name}: {succeeded}/{count} succeeded; benchmark incomplete.",
+                      file=sys.stderr)
+                incomplete = True
+            if result:
+                results.append(result)
 
     print(f"{'Workload':<20} | {'Req/s':>9} | {'MiB/s':>12} | {'Avg (ms)':>9} | {'p50 (ms)':>9} | {'p95 (ms)':>9} | {'p99 (ms)':>9}")
     print("-" * 92)
     for res in results:
         print(f"{res['name']:<20} | {res['rps']:>9.1f} | {res['mb_sec']:>9.2f} MB/s | {res['avg']:>9.2f} | {res['p50']:>9.2f} | {res['p95']:>9.2f} | {res['p99']:>9.2f}")
     print("=" * 92 + "\n")
+    return 1 if incomplete else 0
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
