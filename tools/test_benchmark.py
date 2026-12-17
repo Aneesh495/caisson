@@ -1,11 +1,12 @@
 """Check how the Python benchmark accounts for successful transfer bytes."""
 
 import io
+from contextlib import redirect_stdout, redirect_stderr
 import unittest
 from unittest.mock import patch
 from urllib.error import URLError
 
-from benchmark import BenchmarkRunner
+from benchmark import BenchmarkRunner, main
 
 
 class BenchmarkThroughputTest(unittest.TestCase):
@@ -21,6 +22,37 @@ class BenchmarkThroughputTest(unittest.TestCase):
         self.assertEqual(result["count"], 2)
         self.assertGreater(result["mb_sec"], 0)
         self.assertAlmostEqual(result["mb_sec"] * result["total_time"] * 1024**2, 8)
+
+    @patch("benchmark.sys.argv", ["benchmark.py"])
+    def test_cli_fails_if_any_configured_requests_were_not_measured(self):
+        def open_object(request):
+            if request.full_url.endswith("/obj_1.bin"):
+                raise URLError("test failure")
+            return io.BytesIO(b"result")
+
+        stderr = io.StringIO()
+        with patch("benchmark.urllib.request.urlopen", side_effect=open_object), \
+                redirect_stdout(io.StringIO()), redirect_stderr(stderr):
+            status = main()
+
+        self.assertEqual(status, 1)
+        self.assertIn("499/500 succeeded", stderr.getvalue())
+        self.assertIn("199/200 succeeded", stderr.getvalue())
+
+    @patch("benchmark.sys.argv", ["benchmark.py"])
+    def test_cli_reports_total_failure_instead_of_empty_success(self):
+        stderr = io.StringIO()
+        with patch("benchmark.urllib.request.urlopen", side_effect=URLError("offline")), \
+                redirect_stdout(io.StringIO()), redirect_stderr(stderr):
+            self.assertEqual(main(), 1)
+        self.assertIn("0/500 succeeded", stderr.getvalue())
+        self.assertIn("0/200 succeeded", stderr.getvalue())
+
+    @patch("benchmark.sys.argv", ["benchmark.py"])
+    def test_cli_returns_zero_for_four_fully_measured_workloads(self):
+        with patch("benchmark.urllib.request.urlopen", side_effect=lambda req: io.BytesIO(b"a")), \
+                redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            self.assertEqual(main(), 0)
 
     def test_put_counts_payload_without_counting_response_bytes(self):
         with patch("benchmark.urllib.request.urlopen", return_value=io.BytesIO(b"confirmation")):
