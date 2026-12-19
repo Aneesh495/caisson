@@ -10,8 +10,17 @@ from benchmark import BenchmarkRunner, main
 
 
 class BenchmarkThroughputTest(unittest.TestCase):
+    def test_socket_timeout_applies_to_setup_and_workload(self):
+        with patch("benchmark.urllib.request.urlopen",
+                   side_effect=lambda request, **kwargs: io.BytesIO(b"")) as open_url:
+            runner = BenchmarkRunner(timeout=0.25)
+            runner.setup()
+            self.assertEqual(runner.run_workload("reads", "GET", None, 2, 1)["count"], 2)
+            self.assertEqual([call.kwargs.get("timeout") for call in open_url.call_args_list],
+                             [0.25, 0.25, 0.25])
+
     def test_get_counts_response_bodies_and_ignores_failed_requests(self):
-        def open_object(request):
+        def open_object(request, *, timeout):
             if request.full_url.endswith("/obj_1.bin"):
                 raise URLError("test failure")
             return io.BytesIO(b"abc" if request.full_url.endswith("/obj_0.bin") else b"12345")
@@ -25,7 +34,7 @@ class BenchmarkThroughputTest(unittest.TestCase):
 
     @patch("benchmark.sys.argv", ["benchmark.py"])
     def test_cli_fails_if_any_configured_requests_were_not_measured(self):
-        def open_object(request):
+        def open_object(request, *, timeout):
             if request.full_url.endswith("/obj_1.bin"):
                 raise URLError("test failure")
             return io.BytesIO(b"result")
@@ -50,7 +59,7 @@ class BenchmarkThroughputTest(unittest.TestCase):
 
     @patch("benchmark.sys.argv", ["benchmark.py"])
     def test_cli_returns_zero_for_four_fully_measured_workloads(self):
-        with patch("benchmark.urllib.request.urlopen", side_effect=lambda req: io.BytesIO(b"a")), \
+        with patch("benchmark.urllib.request.urlopen", side_effect=lambda req, *, timeout: io.BytesIO(b"a")), \
                 redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
             self.assertEqual(main(), 0)
 
