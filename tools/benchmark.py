@@ -7,6 +7,8 @@ Part of the Caisson distributed object storage engine.
 """
 
 import sys
+import argparse
+import math
 import time
 import urllib.request
 import urllib.error
@@ -14,14 +16,17 @@ import threading
 import statistics
 
 class BenchmarkRunner:
-    def __init__(self, base_url="http://127.0.0.1:9000"):
+    def __init__(self, base_url="http://127.0.0.1:9000", *, timeout=5.0):
+        if not math.isfinite(timeout) or timeout <= 0:
+            raise ValueError("socket timeout must be finite and positive")
+        self.timeout = timeout
         self.base_url = base_url
         self.bucket = "bench-bucket"
 
     def setup(self):
         req = urllib.request.Request(f"{self.base_url}/{self.bucket}", method="PUT")
         try:
-            with urllib.request.urlopen(req) as resp:
+            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
                 pass
         except Exception:
             pass
@@ -45,7 +50,7 @@ class BenchmarkRunner:
                 t0 = time.perf_counter()
                 try:
                     req = urllib.request.Request(url, data=payload if method == "PUT" else None, method=method)
-                    with urllib.request.urlopen(req) as resp:
+                    with urllib.request.urlopen(req, timeout=self.timeout) as resp:
                         response_bytes = len(resp.read())
                     elapsed = (time.perf_counter() - t0) * 1000.0 # ms
                     with lock:
@@ -90,8 +95,16 @@ class BenchmarkRunner:
         }
 
 def main():
-    url = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:9000"
-    bench = BenchmarkRunner(url)
+    parser = argparse.ArgumentParser(description="Measure local Caisson object transfer performance")
+    parser.add_argument("url", nargs="?", default="http://127.0.0.1:9000")
+    parser.add_argument("--timeout", type=float, default=5.0,
+                        help="socket timeout per blocking operation in seconds (default: 5)")
+    args = parser.parse_args()
+    url = args.url
+    try:
+        bench = BenchmarkRunner(url, timeout=args.timeout)
+    except ValueError as error:
+        parser.error(str(error))
     bench.setup()
 
     print("\n" + "=" * 80)
