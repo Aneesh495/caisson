@@ -32,12 +32,22 @@ class BenchmarkThroughputTest(unittest.TestCase):
         self.assertGreater(result["mb_sec"], 0)
         self.assertAlmostEqual(result["mb_sec"] * result["total_time"] * 1024**2, 8)
 
+    def test_get_does_not_count_short_bodies_as_completed_transfers(self):
+        with patch("benchmark.urllib.request.urlopen", return_value=io.BytesIO(b"short")):
+            result = BenchmarkRunner().run_workload("reads", "GET", b"expected length", 1, 1)
+        self.assertIsNone(result)
+
     @patch("benchmark.sys.argv", ["benchmark.py"])
     def test_cli_fails_if_any_configured_requests_were_not_measured(self):
+        transferred = {}
+
         def open_object(request, *, timeout):
             if request.full_url.endswith("/obj_1.bin"):
                 raise URLError("test failure")
-            return io.BytesIO(b"result")
+            if request.get_method() == "PUT":
+                transferred[request.full_url] = request.data
+                return io.BytesIO(b"")
+            return io.BytesIO(transferred[request.full_url])
 
         stderr = io.StringIO()
         with patch("benchmark.urllib.request.urlopen", side_effect=open_object), \
@@ -59,7 +69,15 @@ class BenchmarkThroughputTest(unittest.TestCase):
 
     @patch("benchmark.sys.argv", ["benchmark.py"])
     def test_cli_returns_zero_for_four_fully_measured_workloads(self):
-        with patch("benchmark.urllib.request.urlopen", side_effect=lambda req, *, timeout: io.BytesIO(b"a")), \
+        transferred = {}
+
+        def open_object(request, *, timeout):
+            if request.get_method() == "PUT":
+                transferred[request.full_url] = request.data
+                return io.BytesIO(b"")
+            return io.BytesIO(transferred[request.full_url])
+
+        with patch("benchmark.urllib.request.urlopen", side_effect=open_object), \
                 redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
             self.assertEqual(main(), 0)
 
