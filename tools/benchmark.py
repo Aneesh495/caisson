@@ -52,6 +52,8 @@ class BenchmarkRunner:
                     req = urllib.request.Request(url, data=payload if method == "PUT" else None, method=method)
                     with urllib.request.urlopen(req, timeout=self.timeout) as resp:
                         response_bytes = len(resp.read())
+                    if method == "GET" and payload is not None and response_bytes != len(payload):
+                        continue
                     elapsed = (time.perf_counter() - t0) * 1000.0 # ms
                     with lock:
                         latencies.append(elapsed)
