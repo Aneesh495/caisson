@@ -71,6 +71,8 @@ def run_simulation(lost_shards=(0, 4)):
     M = 2
     N = K + M
     lost_shards = tuple(lost_shards)
+    if any(type(index) is not int for index in lost_shards):
+        raise ValueError("lost shard indices must be integers")
     if len(lost_shards) > M or len(set(lost_shards)) != len(lost_shards):
         raise ValueError("lost shard indices must be unique and at most two")
     if any(index < 0 or index >= N for index in lost_shards):
