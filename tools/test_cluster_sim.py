@@ -57,6 +57,14 @@ class ErasureSelectionTest(unittest.TestCase):
                 run_simulation(pair)
                 self.assertIn("100% bit-identical to original", output.getvalue())
 
+    def test_library_rejects_noninteger_shard_indices_before_simulation(self):
+        from cluster_sim import run_simulation
+        for values in ((True,), (1.5,), ("1",), (float("nan"),)):
+            with self.subTest(shards=values), redirect_stdout(StringIO()) as output:
+                with self.assertRaisesRegex(ValueError, "lost shard indices"):
+                    run_simulation(values)
+                self.assertEqual(output.getvalue(), "")
+
     def test_command_rejects_an_invalid_erasure_pattern(self):
         for values in (("0", "1", "2"), ("6",), ("3", "3")):
             with self.subTest(shards=values):
