@@ -37,6 +37,14 @@ class BenchmarkThroughputTest(unittest.TestCase):
             result = BenchmarkRunner().run_workload("reads", "GET", b"expected length", 1, 1)
         self.assertIsNone(result)
 
+    def test_get_does_not_count_corrupted_same_length_payload(self):
+        with patch("benchmark.urllib.request.urlopen", return_value=io.BytesIO(b"wrong")):
+            result = BenchmarkRunner().run_workload("reads", "GET", b"right", 1, 1)
+        self.assertIsNone(result)
+        with patch("benchmark.urllib.request.urlopen", return_value=io.BytesIO(b"right")):
+            result = BenchmarkRunner().run_workload("reads", "GET", b"right", 1, 1)
+        self.assertEqual(result["count"], 1)
+
     @patch("benchmark.sys.argv", ["benchmark.py"])
     def test_cli_fails_if_any_configured_requests_were_not_measured(self):
         transferred = {}
