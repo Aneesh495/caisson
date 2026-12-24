@@ -76,9 +76,11 @@ class BenchmarkRunner:
 
         latencies.sort()
         count = len(latencies)
-        p50 = latencies[int(count * 0.50)]
-        p95 = latencies[int(count * 0.95)]
-        p99 = latencies[min(int(count * 0.99), count - 1)]
+        # Empirical nearest rank: the smallest observation at or above the
+        # requested cumulative probability. Indexing is zero based.
+        p50 = latencies[math.ceil(count * 0.50) - 1]
+        p95 = latencies[math.ceil(count * 0.95) - 1]
+        p99 = latencies[math.ceil(count * 0.99) - 1]
         avg = statistics.mean(latencies)
         rps = count / total_time
         mb_sec = transferred_bytes / (1024.0 * 1024.0 * total_time)

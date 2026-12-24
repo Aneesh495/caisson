@@ -19,6 +19,16 @@ class BenchmarkThroughputTest(unittest.TestCase):
             self.assertEqual([call.kwargs.get("timeout") for call in open_url.call_args_list],
                              [0.25, 0.25, 0.25])
 
+    def test_nearest_rank_percentiles_do_not_select_the_next_observation(self):
+        # Four deterministic finished requests: 1, 2, 3, 4 ms.
+        samples=[0.0, 0.0, .001, .001, .003, .003, .006, .006, .010, .010]
+        with patch("benchmark.urllib.request.urlopen",side_effect=lambda *a, **k: io.BytesIO(b"ok")), \
+             patch("benchmark.time.perf_counter",side_effect=samples):
+            result=BenchmarkRunner().run_workload("reads","GET",None,4,1)
+        self.assertAlmostEqual(result["p50"],2.0)
+        self.assertAlmostEqual(result["p95"],4.0)
+        self.assertAlmostEqual(result["p99"],4.0)
+
     def test_get_counts_response_bodies_and_ignores_failed_requests(self):
         def open_object(request, *, timeout):
             if request.full_url.endswith("/obj_1.bin"):
