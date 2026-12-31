@@ -40,6 +40,10 @@ fn void test_keydir_robin_hood_operations() @test {
     kd.put("gamma", 2, 210, 70, 1002);
 
     assert(kd.count == 3);
+    char[128] too_long;
+    for (usz i = 0; i < too_long.len; i++) too_long[i] = 'q';
+    assert(!kd.put((String)too_long[0:128], 0, 0, 0, 0));
+    assert(kd.count == 3);
 
     storage::KeyDirEntry* e_alpha = kd.get("alpha");
     assert(e_alpha != null);
