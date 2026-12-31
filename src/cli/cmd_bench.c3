@@ -108,22 +108,40 @@ fn int run_bench_command() {
         io::printfn("[BENCH] RS(4, 2) Cauchy Encode (40 MB):     %8.2f ms  |  %6.2f MB/s", secs * 1000.0, mb_sec);
 
         // 5. Reed-Solomon RS(4, 2) Dual Shard Failure Reconstruction
-        bool[6] valid = { true, false, true, false, true, true }; // 2 failed shards
+        bool[6] valid = { true, false, true, false, true, true };
         int verified_repairs = 0;
-        ulong rt0 = core::monotonic_nanos();
+        ulong relapsed_ns = 0;
         for (int it = 0; it < ITERS; it++) {
-            bool missing = !valid[1] && !valid[3];
+            // Reinject both erasures before every measured invocation.
+            valid[1] = false;
+            valid[3] = false;
+            for (usz i = 0; i < SHARD_SZ; i++) {
+                shards[1][i] = 0;
+                shards[3][i] = 0;
+            }
+            ulong start_repair = core::monotonic_nanos();
             core::Result repaired = rs.reconstruct(&shards[0], &valid[0], SHARD_SZ);
-            if (missing && repaired.is_ok() && valid[1] && valid[3]) verified_repairs++;
+            relapsed_ns += core::monotonic_nanos() - start_repair;
+            if (repaired.is_err() || !valid[1] || !valid[3]) break;
+            bool exact = true;
+            for (usz i = 0; i < SHARD_SZ; i++) {
+                if (shards[1][i] != (char)((1 + i) & 0xFF) ||
+                    shards[3][i] != (char)((3 + i) & 0xFF)) exact = false;
+            }
+            if (!exact) break;
+            verified_repairs++;
         }
-        ulong rt1 = core::monotonic_nanos();
 
-        ulong relapsed_ns = rt1 - rt0;
         double rsecs = (double)relapsed_ns / 1000000000.0;
-        double rmb_sec = mb / rsecs;
+        double recovered_mb = (double)(verified_repairs * 2 * SHARD_SZ) / (1024.0 * 1024.0);
+        double rmb_sec = rsecs > 0.0 ? recovered_mb / rsecs : 0.0;
 
-        io::printfn("[BENCH] RS(4, 2) 2-Shard Repair (40 MB):    %8.2f ms  |  %6.2f MB/s", rsecs * 1000.0, rmb_sec);
+        io::printfn("[BENCH] RS(4, 2) recovered payload (%0.0f MiB): %8.2f ms | %6.2f MiB/s", recovered_mb, rsecs * 1000.0, rmb_sec);
         io::printfn("Verified 2-shard repairs: %d / %d", verified_repairs, ITERS);
+        if (verified_repairs != ITERS || relapsed_ns == 0) {
+            for (int i = 0; i < 6; i++) mem::free(shards[i]);
+            return 1;
+        }
 
         for (int i = 0; i < 6; i++) mem::free(shards[i]);
     }
