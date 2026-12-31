@@ -55,7 +55,7 @@ flowchart TD
 
 ## Microbenchmarks and verification
 
-Use `make bench` with the pinned compiler to measure the included synthetic storage and arithmetic workloads on your machine. No fixed latency or cross-machine throughput guarantee is made. The native Linux workflow runs the C3 tests, builds the executable, and validates offline WAL commands against independently encoded checksum fixtures.
+Use `make bench` with the pinned compiler to measure the included synthetic storage and arithmetic workloads on your machine. The Bitcask benchmark creates a fresh private directory per invocation, reads back each key-specific 4 KiB payload, and counts only verified completed operations. Reported local call times exclude fixture generation and byte comparison, include the native call's own record checks and C-stream flush, and do not imply fsync durability. No fixed latency or cross-machine throughput guarantee is made. The native Linux workflow runs the C3 tests, builds the executable, and validates offline WAL commands against independently encoded checksum fixtures.
 
 The native arithmetic suite compares all 65,536 GF products with a literal polynomial oracle, enumerates 1,736 erasure masks across 15 small configurations and verifies staged repair receipts. Local storage tests cover rotated restart, 300-key mutation replay, tombstones, larger binary records, incomplete tails and read-time checksum rejection. These tests exercise in-memory coding and local storage validation, not a distributed S3 deployment.
 
