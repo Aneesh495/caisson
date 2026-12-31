@@ -5,7 +5,6 @@
 
 module caisson::erasure;
 
-import std::core::mem;
 import caisson::core;
 import caisson::math;
 
@@ -108,99 +107,152 @@ fn core::Result ReedSolomon.encode(this, char** shards, usz shard_size) {
     return core::result_ok();
 }
 
-// Reconstructs missing data and parity shards from any surviving K shards.
-// shard_present is an array of K + M booleans indicating which shards are intact.
+// A prepared operation owns only bounded coefficients and survivor indices.
+// It is independent of shard addresses and can be reused for equal erasure masks.
+struct RepairPlan {
+    bool ready;
+    uint data_shards;
+    uint total_shards;
+    bool[32] present;
+    uint[32] survivor;
+    char[1024] coefficients;
+    char[1024] generator;
+}
+
+fn bool RepairPlan.matches(&this, ReedSolomon* rs, bool* shard_present) {
+    if (!this.ready || rs == null || shard_present == null || !rs.is_valid()
+        || this.data_shards != rs.data_shards || this.total_shards != rs.total_shards) return false;
+    for (uint i = 0; i < this.total_shards; i++) {
+        if (this.present[i] != shard_present[i]) return false;
+        for (uint d = 0; d < this.data_shards; d++) {
+            if (this.generator[i * 32 + d] != rs.matrix.get(i, d)) return false;
+        }
+    }
+    return true;
+}
+
+// Prepare the linear map from the first K available shards to every missing
+// shard. Nothing here reads or mutates shard data or the caller's presence flags.
+fn core::Result ReedSolomon.prepare_repair(this, bool* shard_present, RepairPlan* out) {
+    if (out == null) {
+        return core::result_err(core::StorageError.INVALID_ARGUMENT, "Null repair plan");
+    }
+    out.ready = false;
+    if (!this.is_valid() || shard_present == null) {
+        return core::result_err(core::StorageError.INVALID_ARGUMENT, "Invalid repair geometry");
+    }
+    uint k = this.data_shards;
+    uint total = this.total_shards;
+    uint selected = 0;
+    uint surviving = 0;
+    bool all_data_present = true;
+    out.data_shards = k;
+    out.total_shards = total;
+
+    for (uint i = 0; i < total; i++) {
+        out.present[i] = shard_present[i];
+        if (shard_present[i]) {
+            surviving++;
+            if (selected < k) out.survivor[selected++] = i;
+        } else if (i < k) {
+            all_data_present = false;
+        }
+        for (uint d = 0; d < k; d++) {
+            out.generator[i * 32 + d] = this.matrix.get(i, d);
+        }
+    }
+    if (surviving < k) {
+        return core::result_err(core::StorageError.UNRECOVERABLE_STRIPE,
+                                "Insufficient surviving shards to reconstruct stripe");
+    }
+    if (surviving == total) {
+        out.ready = true;
+        return core::result_ok();
+    }
+    if (all_data_present) {
+        // The selected systematic rows are identity, so parity is already
+        // represented in survivor coordinates.
+        for (uint i = k; i < total; i++) {
+            if (out.present[i]) continue;
+            for (uint d = 0; d < k; d++) {
+                out.coefficients[i * 32 + d] = this.matrix.get(i, d);
+            }
+        }
+    } else {
+        math::Matrix sub = math::matrix_init(k, k);
+        defer sub.free();
+        for (uint r = 0; r < k; r++) {
+            for (uint d = 0; d < k; d++) {
+                sub.set(r, d, this.matrix.get(out.survivor[r], d));
+            }
+        }
+        math::Matrix inverse = sub.invert();
+        defer inverse.free();
+        if (inverse.rows == 0 || inverse.data == null) {
+            return core::result_err(core::StorageError.INTERNAL_ERROR, "Singular submatrix encountered");
+        }
+        // Generator row times inverse maps directly from the original survivor
+        // buffers. Missing parity need not depend on newly recovered data.
+        for (uint i = 0; i < total; i++) {
+            if (out.present[i]) continue;
+            for (uint d = 0; d < k; d++) {
+                char coefficient = 0;
+                for (uint j = 0; j < k; j++) {
+                    coefficient ^= math::gf_mul(this.matrix.get(i, j), inverse.get(j, d));
+                }
+                out.coefficients[i * 32 + d] = coefficient;
+            }
+        }
+    }
+    out.ready = true;
+    return core::result_ok();
+}
+
+// All buffers must be non-null and disjoint, including writable destinations.
+// The exact mask is checked again before any output bytes are written.
+fn core::Result RepairPlan.apply(&this, char** shards, bool* shard_present, usz shard_size) {
+    uint k = this.data_shards;
+    uint total = this.total_shards;
+    if (!this.ready || k == 0 || k >= total || total > core::MAX_SHARDS_PER_STRIPE
+        || shards == null || shard_present == null || shard_size == 0) {
+        return core::result_err(core::StorageError.INVALID_ARGUMENT, "Invalid repair plan arguments");
+    }
+    for (uint i = 0; i < total; i++) {
+        if (shards[i] == null || shard_present[i] != this.present[i]) {
+            return core::result_err(core::StorageError.INVALID_ARGUMENT, "Repair mask or buffers changed");
+        }
+    }
+    for (uint i = 0; i < k; i++) {
+        uint selected = this.survivor[i];
+        if (selected >= total || !this.present[selected]) {
+            return core::result_err(core::StorageError.INVALID_ARGUMENT, "Invalid selected survivor");
+        }
+        for (uint j = 0; j < i; j++) {
+            if (this.survivor[j] == selected) {
+                return core::result_err(core::StorageError.INVALID_ARGUMENT, "Duplicate selected survivor");
+            }
+        }
+    }
+    for (uint i = 0; i < total; i++) {
+        if (this.present[i]) continue;
+        char* dst = shards[i];
+        for (usz b = 0; b < shard_size; b++) dst[b] = 0;
+        for (uint d = 0; d < k; d++) {
+            math::gf_vec_mul_add(dst, shards[this.survivor[d]],
+                                 this.coefficients[i * 32 + d], shard_size);
+        }
+    }
+    for (uint i = 0; i < total; i++) shard_present[i] = true;
+    return core::result_ok();
+}
+
+// Compatibility entrypoint: prepare once for this stripe and apply the exact map.
 fn core::Result ReedSolomon.reconstruct(this, char** shards, bool* shard_present, usz shard_size) {
     if (!this.is_valid() || shards == null || shard_present == null || shard_size == 0) {
         return core::result_err(core::StorageError.INVALID_ARGUMENT, "Invalid arguments");
     }
-
-    uint k = this.data_shards;
-    uint m = this.parity_shards;
-    uint total = this.total_shards;
-
-    uint present_count = 0;
-    for (uint i = 0; i < total; i++) {
-        if (shard_present[i]) present_count++;
-    }
-
-    if (present_count < k) {
-        return core::result_err(core::StorageError.UNRECOVERABLE_STRIPE,
-                                "Insufficient surviving shards to reconstruct stripe");
-    }
-
-    if (!this.buffers_present(shards)) {
-        return core::result_err(core::StorageError.INVALID_ARGUMENT, "Null shard buffer");
-    }
-
-    // Check if all data shards are already present
-    bool all_data_present = true;
-    for (uint d = 0; d < k; d++) {
-        if (!shard_present[d]) {
-            all_data_present = false;
-            break;
-        }
-    }
-
-    if (!all_data_present) {
-        // One or more data shards are missing: invert surviving submatrix
-        math::Matrix sub = math::matrix_init(k, k);
-        defer sub.free();
-
-        char** sub_shards = (char**)mem::malloc((sz)(k * (usz)char*::size));
-        defer mem::free(sub_shards);
-
-        uint sub_row = 0;
-        for (uint i = 0; i < total && sub_row < k; i++) {
-            if (shard_present[i]) {
-                for (uint c = 0; c < k; c++) {
-                    sub.set(sub_row, c, this.matrix.get(i, c));
-                }
-                sub_shards[sub_row] = shards[i];
-                sub_row++;
-            }
-        }
-
-        math::Matrix inverted = sub.invert();
-        defer inverted.free();
-
-        if (inverted.rows == 0 || inverted.data == null) {
-            return core::result_err(core::StorageError.INTERNAL_ERROR, "Singular submatrix encountered");
-        }
-
-        // Recover into disjoint missing buffers; selected survivor pointers remain intact.
-        for (uint d = 0; d < k; d++) {
-            if (!shard_present[d]) {
-                char* recovered_buf = shards[d];
-                for (usz i = 0; i < shard_size; i++) {
-                    recovered_buf[i] = 0;
-                }
-
-                for (uint r = 0; r < k; r++) {
-                    char factor = inverted.get(d, r);
-                    math::gf_vec_mul_add(recovered_buf, sub_shards[r], factor, shard_size);
-                }
-                shard_present[d] = true;
-            }
-        }
-    }
-
-    // Reconstruct any missing parity shards now that all data shards are intact
-    for (uint p = 0; p < m; p++) {
-        uint shard_idx = k + p;
-        if (!shard_present[shard_idx]) {
-            char* parity_buf = shards[shard_idx];
-            for (usz i = 0; i < shard_size; i++) {
-                parity_buf[i] = 0;
-            }
-
-            for (uint d = 0; d < k; d++) {
-                char factor = this.matrix.get(shard_idx, d);
-                math::gf_vec_mul_add(parity_buf, shards[d], factor, shard_size);
-            }
-            shard_present[shard_idx] = true;
-        }
-    }
-
-    return core::result_ok();
+    RepairPlan plan;
+    core::Result prepared = this.prepare_repair(shard_present, &plan);
+    if (prepared.is_err()) return prepared;
+    return plan.apply(shards, shard_present, shard_size);
 }
