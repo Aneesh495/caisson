@@ -133,7 +133,7 @@ fn int run_bench_command() {
         }
 
         double rsecs = (double)relapsed_ns / 1000000000.0;
-        double recovered_mb = (double)(verified_repairs * 2 * SHARD_SZ) / (1024.0 * 1024.0);
+        double recovered_mb = (double)((usz)verified_repairs * 2 * SHARD_SZ) / (1024.0 * 1024.0);
         double rmb_sec = rsecs > 0.0 ? recovered_mb / rsecs : 0.0;
 
         io::printfn("[BENCH] RS(4, 2) recovered payload (%0.0f MiB): %8.2f ms | %6.2f MiB/s", recovered_mb, rsecs * 1000.0, rmb_sec);
