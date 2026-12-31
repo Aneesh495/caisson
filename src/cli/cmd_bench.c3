@@ -109,9 +109,12 @@ fn int run_bench_command() {
 
         // 5. Reed-Solomon RS(4, 2) Dual Shard Failure Reconstruction
         bool[6] valid = { true, false, true, false, true, true }; // 2 failed shards
+        int verified_repairs = 0;
         ulong rt0 = core::monotonic_nanos();
         for (int it = 0; it < ITERS; it++) {
-            rs.reconstruct(&shards[0], &valid[0], SHARD_SZ);
+            bool missing = !valid[1] && !valid[3];
+            core::Result repaired = rs.reconstruct(&shards[0], &valid[0], SHARD_SZ);
+            if (missing && repaired.is_ok() && valid[1] && valid[3]) verified_repairs++;
         }
         ulong rt1 = core::monotonic_nanos();
 
@@ -120,6 +123,7 @@ fn int run_bench_command() {
         double rmb_sec = mb / rsecs;
 
         io::printfn("[BENCH] RS(4, 2) 2-Shard Repair (40 MB):    %8.2f ms  |  %6.2f MB/s", rsecs * 1000.0, rmb_sec);
+        io::printfn("Verified 2-shard repairs: %d / %d", verified_repairs, ITERS);
 
         for (int i = 0; i < 6; i++) mem::free(shards[i]);
     }
