@@ -1,0 +1,36 @@
+name: Verify native C3 engine
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install pinned C3 compiler
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/c3"
+          curl --fail --silent --show-error --location --retry 3 \
+            'https://github.com/c3lang/c3c/releases/download/v0.8.7/c3-linux-static.tar.gz' \
+            -o "$RUNNER_TEMP/c3.tar.gz"
+          printf '%s  %s\n' '97b06a58b980da272911ced271660174b61a712644fdf725f83e5d1d74c22a5b' "$RUNNER_TEMP/c3.tar.gz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/c3.tar.gz" -C "$RUNNER_TEMP/c3"
+          compiler="$(find "$RUNNER_TEMP/c3" -type f -name c3c -print -quit)"
+          test -x "$compiler"
+          "$compiler" --version
+          dirname "$compiler" >> "$GITHUB_PATH"
+      - name: Run native test suite
+        run: make test
+      - name: Build native executable
+        run: make build
