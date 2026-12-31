@@ -105,8 +105,9 @@ fn core::Result Bitcask.replay_segment(&this, uint file_id) {
         }
         if (crc != hdr.checksum) return core::result_err(core::StorageError.CHECKSUM_MISMATCH, "WAL record checksum mismatch");
         String key = (String)key_buf[0:(usz)hdr.key_size];
-        if (hdr.is_deleted == 1) this.keydir.delete(key);
-        else if (!this.keydir.put(key, file_id, offset + prefix, hdr.val_size, hdr.timestamp)) {
+        if (hdr.is_deleted == 1) {
+            this.keydir.delete(key);
+        } else if (!this.keydir.put(key, file_id, offset + prefix, hdr.val_size, hdr.timestamp)) {
             return core::result_err(core::StorageError.INTERNAL_ERROR, "Could not reconstruct WAL index");
         }
         offset += prefix + hdr.val_size;
@@ -272,8 +273,9 @@ fn core::Result Bitcask.append_record(&this, String key, char* val_data, usz val
         return this.fail_write("Incomplete or unflushed WAL append");
     }
 
-    if (tombstone) this.keydir.delete(key);
-    else if (!this.keydir.put(key, this.active_file_id, this.active_offset + prefix, (ulong)val_len, now)) {
+    if (tombstone) {
+        this.keydir.delete(key);
+    } else if (!this.keydir.put(key, this.active_file_id, this.active_offset + prefix, (ulong)val_len, now)) {
         return this.fail_write("Could not update the WAL index");
     }
     this.active_offset += record_total;
