@@ -150,3 +150,29 @@ Measured on Apple Silicon arm64 (single thread):
 | $RS(4, 2)$ Cauchy Encode | 40 MB | 47.59 ms | **840.58 MB/s** |
 | $RS(4, 2)$ Dual Shard Repair | 40 MB | 46.67 ms | **857.03 MB/s** |
 | $RS(6, 3)$ Triple Shard Repair | 60 MB | 62.14 ms | **965.50 MB/s** |
+
+
+## A reusable survivor-coordinate repair plan
+
+Let G be the systematic (K+M) by K generator over GF(256). For a declared
+erasure mask, select the first K present rows to form S. The MDS assumption
+makes S invertible for valid Caisson Cauchy geometry. Each missing row g_i
+can be reconstructed directly from those original surviving shards using
+the coefficient row g_i S^-1. This works for a missing systematic row
+or a missing parity row; it does not depend on newly recovered destinations.
+When all data rows survive, S is identity and preparation needs no inverse.
+
+Prepare costs O(K³ + EK²) field operations for E missing shards, plus bounded
+generator snapshot and coefficient storage (K+M <= 32). Applying a prepared
+mask to an L-byte stripe costs O(EKL). Several stripes with the same generator
+and erasure mask amortize the inverse and row products. No timing speedup is
+claimed without measuring the actual repeated workload.
+
+The plan retains the exact generator and selected indices, validates the
+current mask and destination pointers before writing, and reads only the
+original survivors during execution. The compatibility reconstruct function
+creates and applies a plan for a single stripe. All buffers must be non-null,
+sized and disjoint; a prepared plan does not establish the integrity of present
+bytes. The existing staged scrubber checks expected CRCs separately before
+publishing repair results. This is an in-memory erasure recovery contract,
+not unknown-error correction or distributed object-store durability.

@@ -138,3 +138,71 @@ fn void test_reconstruct_invalid_destination_preserves_flags() @test {
     assert(present[0] && present[1] && !present[2]);
     assert(first[0] == 1 && second[3] == 8);
 }
+
+
+fn void test_repair_plan_reuses_coefficients_across_distinct_stripes() @test {
+    erasure::ReedSolomon rs = erasure::reedsolomon_init(6, 3);
+    defer rs.free();
+    bool[9] mask = { false, true, false, true, true, true, true, false, true };
+    erasure::RepairPlan plan;
+    assert(rs.prepare_repair(&mask[0], &plan).is_ok());
+    assert(plan.matches(&rs, &mask[0]));
+
+    char[153] original;
+    char[153] working;
+    char*[9] shards;
+    bool[9] present;
+    uint compared = 0;
+    for (uint trial = 0; trial < 32; trial++) {
+        for (uint i = 0; i < 9; i++) {
+            shards[i] = &working[(usz)i * SHARD_BYTES];
+            for (usz j = 0; j < SHARD_BYTES; j++) {
+                working[(usz)i * SHARD_BYTES + j] =
+                    (char)(((usz)i * 71 + j * 43 + (usz)trial * 19) & 255);
+            }
+            present[i] = mask[i];
+        }
+        assert(rs.encode(&shards[0], SHARD_BYTES).is_ok());
+        for (uint i = 0; i < 9; i++) {
+            for (usz j = 0; j < SHARD_BYTES; j++) {
+                usz at = (usz)i * SHARD_BYTES + j;
+                original[at] = working[at];
+                if (!present[i]) working[at] = 0xA5;
+            }
+        }
+        assert(plan.apply(&shards[0], &present[0], SHARD_BYTES).is_ok());
+        for (uint i = 0; i < 9; i++) {
+            assert(present[i]);
+            for (usz j = 0; j < SHARD_BYTES; j++) {
+                usz at = (usz)i * SHARD_BYTES + j;
+                assert(working[at] == original[at]);
+                compared++;
+            }
+        }
+    }
+    assert(compared == 4896);
+}
+
+fn void test_repair_plan_rejects_stale_mask_before_mutating() @test {
+    erasure::ReedSolomon rs = erasure::reedsolomon_init(2, 1);
+    defer rs.free();
+    bool[3] mask = { false, true, true };
+    erasure::RepairPlan plan;
+    assert(rs.prepare_repair(&mask[0], &plan).is_ok());
+    char[4] first = { 0xA5, 0xA5, 0xA5, 0xA5 };
+    char[4] second = { 5, 6, 7, 8 };
+    char[4] parity = { 0xC3, 0xC3, 0xC3, 0xC3 };
+    char*[3] shards = { &first[0], &second[0], &parity[0] };
+    bool[3] stale = { true, false, true };
+    assert(!plan.matches(&rs, &stale[0]));
+    assert(plan.apply(&shards[0], &stale[0], 4).code == core::StorageError.INVALID_ARGUMENT);
+    assert(stale[0] && !stale[1] && stale[2]);
+    for (uint i = 0; i < 4; i++) {
+        assert(first[i] == 0xA5 && second[i] == (char)(5 + i) && parity[i] == 0xC3);
+    }
+    bool[3] excessive = { false, false, true };
+    assert(rs.prepare_repair(&excessive[0], &plan).code ==
+        core::StorageError.UNRECOVERABLE_STRIPE);
+    assert(!plan.ready);
+    assert(plan.apply(&shards[0], &mask[0], 4).code == core::StorageError.INVALID_ARGUMENT);
+}
