@@ -176,3 +176,16 @@ sized and disjoint; a prepared plan does not establish the integrity of present
 bytes. The existing staged scrubber checks expected CRCs separately before
 publishing repair results. This is an in-memory erasure recovery contract,
 not unknown-error correction or distributed object-store durability.
+
+
+### Scrubber reuse boundary
+
+The long-lived in-memory scrubber holds one prepared map. A hit requires both the
+exact original presence mask and equality of all generator entries, not just
+the stripe geometry. Cache counters distinguish a successfully prepared map
+from a reused map; they count attempted repairs, while the existing repaired
+shard count records only successfully checksum-verified publications.
+Healthy stripes do not change either map counter. The scrubber still stages
+only damaged buffers, checks every expected CRC, and updates original bytes and
+repair flags only after the entire reconstructed stripe agrees. A failed
+checksum therefore leaves the input intact even when its map was cached.

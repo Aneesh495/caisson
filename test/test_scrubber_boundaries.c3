@@ -60,3 +60,63 @@ fn void test_scrubber_healthy_and_parity_only_receipts() @test {
     assert(checksums[2] == expected_parity_crc);
     for (usz i = 0; i < 24; i++) assert(bytes[i] == original[i]);
 }
+
+
+fn void test_scrubber_reuses_only_matching_plans_and_validates_every_stripe() @test {
+    erasure::ReedSolomon rs = erasure::reedsolomon_init(3, 1);
+    defer rs.free();
+    char[32] data;
+    char[32] original;
+    char*[4] shards = { &data[0], &data[8], &data[16], &data[24] };
+    uint[4] checksums;
+    bool[4] repaired;
+    cluster::Scrubber scrub = cluster::scrubber_init();
+
+    for (uint trial = 0; trial < 6; trial++) {
+        for (usz i = 0; i < 24; i++) data[i] = (char)((i * 17 + (usz)trial * 29) & 255);
+        assert(rs.encode(&shards[0], 8).is_ok());
+        for (usz i = 0; i < 32; i++) original[i] = data[i];
+        for (uint i = 0; i < 4; i++) checksums[i] = hash::crc32c_calculate(shards[i], 8);
+        uint failed = (trial == 3 || trial == 4) ? 2 : 0;
+        data[(usz)failed * 8] ^= 0xFF;
+        assert(scrub.scrub_stripe(&rs, &shards[0], &checksums[0], &repaired[0], 8).is_ok());
+        for (uint i = 0; i < 4; i++) assert(repaired[i] == (i == failed));
+        for (usz i = 0; i < 32; i++) assert(data[i] == original[i]);
+    }
+    assert(scrub.metrics.repair_plans_built == 3);
+    assert(scrub.metrics.repair_plan_reuses == 3);
+    assert(scrub.metrics.shards_repaired == 6);
+
+    // A healthy stripe does not consume a repair plan.
+    assert(scrub.scrub_stripe(&rs, &shards[0], &checksums[0], &repaired[0], 8).is_ok());
+    for (uint i = 0; i < 4; i++) assert(!repaired[i]);
+    assert(scrub.metrics.repair_plan_reuses == 3);
+
+    // Even a matching prepared plan must not publish an incorrect candidate
+    // against immutable trusted integrity metadata.
+    data[0] ^= 0xFF;
+    checksums[0] ^= 1;
+    char[32] before;
+    for (usz i = 0; i < 32; i++) before[i] = data[i];
+    core::Result bad = scrub.scrub_stripe(&rs, &shards[0], &checksums[0], &repaired[0], 8);
+    assert(bad.code == core::StorageError.CHECKSUM_MISMATCH);
+    assert(scrub.metrics.repair_plans_built == 3);
+    assert(scrub.metrics.repair_plan_reuses == 4);
+    assert(scrub.metrics.shards_repaired == 6);
+    for (uint i = 0; i < 4; i++) assert(!repaired[i]);
+    for (usz i = 0; i < 32; i++) assert(data[i] == before[i]);
+}
+
+fn void test_repair_cache_checks_generator_snapshot() @test {
+    erasure::ReedSolomon rs = erasure::reedsolomon_init(2, 1);
+    defer rs.free();
+    bool[3] valid = { false, true, true };
+    erasure::RepairPlan plan;
+    assert(rs.prepare_repair(&valid[0], &plan).is_ok());
+    assert(plan.matches(&rs, &valid[0]));
+    char original = rs.matrix.get(2, 0);
+    rs.matrix.set(2, 0, (char)(original ^ 1));
+    assert(!plan.matches(&rs, &valid[0]));
+    rs.matrix.set(2, 0, original);
+    assert(plan.matches(&rs, &valid[0]));
+}
