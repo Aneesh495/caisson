@@ -5,6 +5,7 @@
 
 module caisson::cluster;
 
+import std::core::mem;
 import caisson::core;
 import caisson::hash;
 import caisson::erasure;
@@ -43,7 +44,8 @@ fn core::Result Scrubber.scrub_stripe(
     bool* out_repaired,
     usz shard_size
 ) {
-    if (rs == null || shards == null || expected_crcs == null) {
+    if (rs == null || shards == null || expected_crcs == null || shard_size == 0
+        || (sz)shard_size <= 0 || !rs.is_valid() || !rs.buffers_present(shards)) {
         return core::result_err(core::StorageError.INVALID_ARGUMENT, "Invalid arguments to scrubber");
     }
 
@@ -68,7 +70,9 @@ fn core::Result Scrubber.scrub_stripe(
     }
 
     if (healthy_count == total) {
-        // Stripe is fully intact, no repair needed
+        if (out_repaired != null) {
+            for (uint i = 0; i < total; i++) out_repaired[i] = false;
+        }
         return core::result_ok();
     }
 
@@ -77,18 +81,46 @@ fn core::Result Scrubber.scrub_stripe(
                                 "Too many corrupted shards to repair stripe");
     }
 
-    // Auto-heal missing or corrupted shards
-    core::Result rec_res = rs.reconstruct(shards, &shard_valid[0], shard_size);
-    if (rec_res.is_ok()) {
+    // Stage only missing/corrupt shards. Healthy buffers are read-only
+    // inputs to reconstruction; do not publish partial repairs.
+    char*[32] candidate;
+    for (uint i = 0; i < total; i++) {
+        candidate[i] = was_corrupt[i] ? null : shards[i];
+    }
+    defer {
         for (uint i = 0; i < total; i++) {
-            if (was_corrupt[i]) {
-                this.metrics.shards_repaired++;
-                if (out_repaired != null) out_repaired[i] = true;
-                // Recompute updated checksum
-                expected_crcs[i] = hash::crc32c_calculate(shards[i], shard_size);
+            if (was_corrupt[i] && candidate[i] != null) mem::free(candidate[i]);
+        }
+    }
+
+    for (uint i = 0; i < total; i++) {
+        if (was_corrupt[i]) {
+            candidate[i] = (char*)mem::malloc((sz)shard_size);
+            if (candidate[i] == null) {
+                return core::result_err(core::StorageError.OUT_OF_MEMORY, "Repair buffer unavailable");
             }
         }
     }
 
-    return rec_res;
+    core::Result rec_res = rs.reconstruct(&candidate[0], &shard_valid[0], shard_size);
+    if (rec_res.is_err()) return rec_res;
+
+    // Expected CRCs are inputs from the caller, not repair outputs. Validate
+    // the entire staged result before changing any original bytes or flags.
+    for (uint i = 0; i < total; i++) {
+        if (!shard_valid[i] || hash::crc32c_calculate(candidate[i], shard_size) != expected_crcs[i]) {
+            return core::result_err(core::StorageError.CHECKSUM_MISMATCH,
+                                    "Reconstructed stripe did not match expected checksums");
+        }
+    }
+
+    for (uint i = 0; i < total; i++) {
+        if (was_corrupt[i]) {
+            mem::copy(shards[i], candidate[i], (sz)shard_size);
+            this.metrics.shards_repaired++;
+        }
+        if (out_repaired != null) out_repaired[i] = was_corrupt[i];
+    }
+
+    return core::result_ok();
 }
