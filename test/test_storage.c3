@@ -5,8 +5,31 @@
 
 module test_storage;
 
+import libc;
+import std::core::mem;
 import caisson::core;
 import caisson::storage;
+
+extern fn char* mkdtemp(char* path);
+extern fn int unlink(char* path);
+extern fn int rmdir(char* path);
+
+fn String fresh_storage_dir(char* buffer) {
+    String pattern = "/tmp/caisson-replay-XXXXXX";
+    mem::copy(buffer, pattern.ptr, (sz)pattern.len);
+    buffer[pattern.len] = '\0';
+    assert(mkdtemp(buffer) != null);
+    return (String)buffer[0:pattern.len];
+}
+
+fn void clean_storage_dir(String path) {
+    char[280] file_path;
+    for (uint id = 0; id < 32; id++) {
+        storage::format_file_path(path.ptr, path.len, id, "data", &file_path[0]);
+        unlink(&file_path[0]);
+    }
+    rmdir(path.ptr);
+}
 
 fn void test_keydir_robin_hood_operations() @test {
     storage::KeyDir kd = storage::keydir_init(8);
@@ -16,6 +39,10 @@ fn void test_keydir_robin_hood_operations() @test {
     kd.put("beta", 1, 150, 60, 1001);
     kd.put("gamma", 2, 210, 70, 1002);
 
+    assert(kd.count == 3);
+    char[128] too_long;
+    for (usz i = 0; i < too_long.len; i++) too_long[i] = 'q';
+    assert(!kd.put((String)too_long[0:128], 0, 0, 0, 0));
     assert(kd.count == 3);
 
     storage::KeyDirEntry* e_alpha = kd.get("alpha");
@@ -42,7 +69,9 @@ fn void test_keydir_robin_hood_operations() @test {
 }
 
 fn void test_bitcask_put_get_delete_lifecycle() @test {
-    String test_dir = "/tmp/caisson_test_bitcask";
+    char[64] dir_buffer;
+    String test_dir = fresh_storage_dir(&dir_buffer[0]);
+    defer clean_storage_dir(test_dir);
     storage::Bitcask bc = storage::bitcask_open(test_dir, 1024 * 1024);
     defer bc.close();
 
@@ -82,4 +111,90 @@ fn void test_cas_deduplication() @test {
     String existing_key = (String)out_key[0:6];
     assert(existing_key == "obj_v1");
     assert(cas.duplicate_bytes_saved == payload.len);
+}
+
+fn void test_bitcask_restart_rotated_segments_and_tombstones() @test {
+    char[64] dir_buffer;
+    String directory = fresh_storage_dir(&dir_buffer[0]);
+    defer clean_storage_dir(directory);
+    String original = "first version of a deliberately rotated record";
+    String latest = "last version of a deliberately rotated record";
+    storage::Bitcask bc = storage::bitcask_open(directory, 100);
+    assert(bc.put("alive", original.ptr, original.len).is_ok());
+    assert(bc.put("gone", original.ptr, original.len).is_ok());
+    assert(bc.put("alive", latest.ptr, latest.len).is_ok());
+    assert(bc.put("empty", null, 0).is_ok());
+    assert(bc.delete("gone").is_ok());
+    uint last_id = bc.active_file_id;
+    assert(last_id >= 2);
+    bc.close();
+
+    bc = storage::bitcask_open(directory, 100);
+    defer bc.close();
+    assert(bc.active_file != null);
+    assert(bc.active_file_id == last_id, "reopen must resume highest segment");
+    core::Buffer read_buf = core::buffer_init(64);
+    defer read_buf.free();
+    assert(bc.get("alive", &read_buf).is_ok(), "reopen must replay live keys");
+    assert(read_buf.as_string() == latest);
+    assert(bc.get("gone", &read_buf).code == core::StorageError.NOT_FOUND);
+    assert(bc.get("empty", &read_buf).is_ok() && read_buf.len == 0);
+    assert(bc.put("after", latest.ptr, latest.len).is_ok());
+    bc.close();
+    bc = storage::bitcask_open(directory, 100);
+    assert(bc.get("after", &read_buf).is_ok());
+    assert(read_buf.as_string() == latest);
+    assert(bc.get("gone", &read_buf).code == core::StorageError.NOT_FOUND);
+}
+
+fn void test_bitcask_exact_key_bound_no_append_on_invalid_input() @test {
+    char[64] dir_buffer;
+    String directory = fresh_storage_dir(&dir_buffer[0]);
+    defer clean_storage_dir(directory);
+    storage::Bitcask bc = storage::bitcask_open(directory, 1024);
+    defer bc.close();
+    char[128] key;
+    for (usz i = 0; i < key.len; i++) key[i] = 'x';
+    String value = "v";
+    assert(bc.put((String)key[0:127], value.ptr, value.len).is_ok());
+    ulong offset = bc.active_offset;
+    assert(bc.put((String)key[0:128], value.ptr, value.len).is_err(), "oversized key must not be silently truncated");
+    assert(bc.active_offset == offset);
+    assert(bc.put("missing-value", null, 1).is_err());
+    assert(bc.active_offset == offset);
+    core::Buffer buffer = core::buffer_init(16);
+    defer buffer.free();
+    assert(bc.get((String)key[0:127], &buffer).is_ok());
+    assert(buffer.as_string() == value);
+}
+
+fn void test_bitcask_reopen_rejects_incomplete_tail_without_rewriting() @test {
+    char[64] dir_buffer;
+    String directory = fresh_storage_dir(&dir_buffer[0]);
+    defer clean_storage_dir(directory);
+    storage::Bitcask bc = storage::bitcask_open(directory, 1024);
+    String value = "valid";
+    assert(bc.put("key", value.ptr, value.len).is_ok());
+    bc.close();
+    char[280] file_path;
+    storage::format_file_path(directory.ptr, directory.len, 0, "data", &file_path[0]);
+    libc::CFile fp = libc::fopen((ZString)&file_path[0], "ab");
+    assert(fp != null);
+    char extra = 'x';
+    assert(libc::fwrite(&extra, 1, 1, fp) == 1);
+    libc::fclose(fp);
+    fp = libc::fopen((ZString)&file_path[0], "rb");
+    assert(fp != null);
+    libc::fseek(fp, 0, 2);
+    long before = libc::ftell(fp);
+    libc::fclose(fp);
+    bc = storage::bitcask_open(directory, 1024);
+    defer bc.close();
+    assert(bc.active_file == null, "incomplete tail must fail closed");
+    assert(bc.put("other", value.ptr, value.len).is_err());
+    fp = libc::fopen((ZString)&file_path[0], "rb");
+    assert(fp != null);
+    defer libc::fclose(fp);
+    libc::fseek(fp, 0, 2);
+    assert(libc::ftell(fp) == before);
 }

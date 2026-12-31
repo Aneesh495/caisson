@@ -8,6 +8,8 @@ module caisson::storage;
 import std::core::mem;
 import caisson::core;
 
+const usz MAX_KEY_BYTES = 127;
+
 struct KeyDirEntry {
     char[128] key_buf;
     usz key_len;
@@ -95,7 +97,7 @@ fn void KeyDir.resize(&this) {
     mem::free(old_entries);
 }
 
-fn void KeyDir.put(
+fn bool KeyDir.put(
     &this,
     String key,
     uint file_id,
@@ -103,6 +105,7 @@ fn void KeyDir.put(
     ulong val_size,
     long timestamp
 ) {
+    if (key.len > MAX_KEY_BYTES || this.entries == null) return false;
     // Resize when load factor exceeds 70%
     if (this.count * 10 >= this.capacity * 7) {
         this.resize();
@@ -115,11 +118,11 @@ fn void KeyDir.put(
         existing.val_pos = val_pos;
         existing.val_size = val_size;
         existing.timestamp = timestamp;
-        return;
+        return true;
     }
 
     KeyDirEntry entry;
-    entry.key_len = key.len < 127 ? key.len : 127;
+    entry.key_len = key.len;
     mem::copy(&entry.key_buf[0], key.ptr, (sz)entry.key_len);
     entry.key_buf[entry.key_len] = '\0';
     entry.file_id = file_id;
@@ -136,7 +139,7 @@ fn void KeyDir.put(
         if (!this.entries[idx].occupied) {
             this.entries[idx] = entry;
             this.count++;
-            return;
+            return true;
         }
 
         // Robin Hood displacement: swap if new entry has traveled further
