@@ -34,3 +34,5 @@ jobs:
         run: make test
       - name: Build native executable
         run: make build
+      - name: Verify offline WAL commands
+        run: python3 tools/check_wal_cli.py
