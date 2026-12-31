@@ -27,6 +27,8 @@ fn void clean_storage_dir(String path) {
     for (uint id = 0; id < 32; id++) {
         storage::format_file_path(path.ptr, path.len, id, "data", &file_path[0]);
         unlink(&file_path[0]);
+        storage::format_file_path(path.ptr, path.len, id, "hint", &file_path[0]);
+        unlink(&file_path[0]);
     }
     rmdir(path.ptr);
 }
@@ -298,4 +300,71 @@ fn void test_bitcask_replay_independent_mutation_model() @test {
     assert(bc.get("large", &out).is_ok());
     assert(out.len == large.len);
     for (usz i = 0; i < large.len; i++) assert(out.data[i] == large[i]);
+}
+
+fn void test_compactor_staged_verified_hint_preserves_previous_on_corruption() @test {
+    char[64] dir_buffer;
+    String directory = fresh_storage_dir(&dir_buffer[0]);
+    defer clean_storage_dir(directory);
+    storage::Bitcask bc = storage::bitcask_open(directory, 64);
+    defer bc.close();
+    String value = "this record intentionally exceeds the rotation target";
+    assert(bc.put("seed", value.ptr, value.len).is_ok());
+    assert(bc.put("next", value.ptr, value.len).is_ok());
+    assert(bc.active_file_id == 1);
+    storage::Compactor compact = storage::compactor_init();
+    assert(compact.compact_file(&bc, 0).is_ok());
+    assert(compact.records_compacted == 1 && compact.bytes_reclaimed == 0);
+
+    char[280] hint_path;
+    storage::format_file_path(directory.ptr, directory.len, 0, "hint", &hint_path[0]);
+    libc::CFile hint = libc::fopen((ZString)&hint_path[0], "rb");
+    assert(hint != null);
+    char[32] before;
+    assert(libc::fread(&before[0], 1, before.len, hint) == before.len);
+    assert(libc::fclose(hint) == 0);
+    storage::HintHeader header = storage::deserialize_hint_header(&before[0]);
+    assert(header.key_size == 4 && header.val_pos == 32 && header.val_size == value.len);
+    assert((String)before[28:4] == "seed");
+
+    char[280] data_path;
+    storage::format_file_path(directory.ptr, directory.len, 0, "data", &data_path[0]);
+    libc::CFile old_data = libc::fopen((ZString)&data_path[0], "r+b");
+    assert(old_data != null);
+    assert(libc::fseek(old_data, -1, 2) == 0);
+    char changed = 'x';
+    assert(libc::fwrite(&changed, 1, 1, old_data) == 1);
+    assert(libc::fclose(old_data) == 0);
+    assert(compact.compact_file(&bc, 0).is_err(), "invalid segment must not replace a verified hint");
+    assert(compact.records_compacted == 1 && compact.bytes_reclaimed == 0);
+    hint = libc::fopen((ZString)&hint_path[0], "rb");
+    assert(hint != null);
+    defer libc::fclose(hint);
+    char[32] after;
+    assert(libc::fread(&after[0], 1, after.len, hint) == after.len);
+    for (usz i = 0; i < before.len; i++) assert(before[i] == after[i]);
+}
+
+fn void test_compactor_classifies_obsolete_record_without_rewriting_data() @test {
+    char[64] dir_buffer;
+    String directory = fresh_storage_dir(&dir_buffer[0]);
+    defer clean_storage_dir(directory);
+    storage::Bitcask bc = storage::bitcask_open(directory, 64);
+    defer bc.close();
+    String original = "original payload intentionally forces rotation";
+    String updated = "updated payload intentionally forces rotation";
+    assert(bc.put("key", original.ptr, original.len).is_ok());
+    assert(bc.put("key", updated.ptr, updated.len).is_ok());
+    assert(bc.active_file_id == 1);
+    storage::Compactor compact = storage::compactor_init();
+    assert(compact.compact_file(&bc, 0).is_ok());
+    assert(compact.records_compacted == 0);
+    assert(compact.bytes_reclaimed == storage::RECORD_HEADER_SIZE + 3 + original.len);
+    char[280] data_path;
+    storage::format_file_path(directory.ptr, directory.len, 0, "data", &data_path[0]);
+    libc::CFile fp = libc::fopen((ZString)&data_path[0], "rb");
+    assert(fp != null);
+    defer libc::fclose(fp);
+    assert(libc::fseek(fp, 0, 2) == 0);
+    assert(libc::ftell(fp) == (long)compact.bytes_reclaimed);
 }
