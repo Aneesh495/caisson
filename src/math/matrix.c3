@@ -15,14 +15,18 @@ struct Matrix {
 }
 
 fn Matrix matrix_init(uint rows, uint cols) {
-    uint r = rows > 0 ? rows : 1;
-    uint c = cols > 0 ? cols : 1;
-    usz total = (usz)r * (usz)c;
+    if (rows == 0 || cols == 0) {
+        return (Matrix){ .data = null, .rows = 0, .cols = 0 };
+    }
+    usz total = (usz)rows * (usz)cols;
+    if (total / (usz)rows != (usz)cols || (sz)total <= 0) {
+        return (Matrix){ .data = null, .rows = 0, .cols = 0 };
+    }
     char* ptr = (char*)mem::malloc((sz)total);
     for (usz i = 0; i < total; i++) {
         ptr[i] = 0;
     }
-    return (Matrix){ .data = ptr, .rows = r, .cols = c };
+    return (Matrix){ .data = ptr, .rows = rows, .cols = cols };
 }
 
 fn Matrix matrix_identity(uint size) {
@@ -44,12 +48,12 @@ fn void Matrix.free(&this) {
 
 fn char Matrix.get(this, uint r, uint c) {
     if (r >= this.rows || c >= this.cols || this.data == null) return 0;
-    return this.data[r * this.cols + c];
+    return this.data[(usz)r * (usz)this.cols + (usz)c];
 }
 
 fn void Matrix.set(&this, uint r, uint c, char val) {
     if (r >= this.rows || c >= this.cols || this.data == null) return;
-    this.data[r * this.cols + c] = val;
+    this.data[(usz)r * (usz)this.cols + (usz)c] = val;
 }
 
 fn void Matrix.swap_rows(&this, uint r1, uint r2) {
@@ -63,8 +67,8 @@ fn void Matrix.swap_rows(&this, uint r1, uint r2) {
 
 // Matrix multiplication in GF(2^8): C = A * B.
 fn Matrix Matrix.multiply(this, Matrix other) {
-    if (this.cols != other.rows) {
-        return matrix_init(1, 1);
+    if (this.cols != other.rows || this.data == null || other.data == null) {
+        return matrix_init(0, 0);
     }
 
     Matrix res = matrix_init(this.rows, other.cols);
@@ -85,7 +89,7 @@ fn Matrix Matrix.multiply(this, Matrix other) {
 // Inverts a square matrix in GF(2^8) via Gauss-Jordan elimination with partial pivoting.
 // Returns inverted matrix, or empty matrix if singular/uninvertible.
 fn Matrix Matrix.invert(this) {
-    if (this.rows != this.cols) {
+    if (this.rows != this.cols || this.rows == 0 || this.data == null || this.rows > 0x7FFFFFFF) {
         return matrix_init(0, 0);
     }
 
@@ -154,6 +158,10 @@ fn Matrix Matrix.invert(this) {
 // With disjoint subsets X and Y: X[i] = i, Y[j] = rows + j.
 // Every square submatrix of a Cauchy matrix is guaranteed to be non-singular.
 fn Matrix cauchy_matrix(uint rows, uint cols) {
+    // Two disjoint sets must fit the 256 elements in the field.
+    if (rows == 0 || cols == 0 || (ulong)rows + (ulong)cols > 256) {
+        return matrix_init(0, 0);
+    }
     Matrix m = matrix_init(rows, cols);
     for (uint i = 0; i < rows; i++) {
         for (uint j = 0; j < cols; j++) {

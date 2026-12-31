@@ -87,7 +87,8 @@ fn char gf_pow(char a, int power) {
     if (a == 0) return 0;
 
     int log_a = (int)((char)global_gf.log_table[(char)a]);
-    int p = (log_a * power) % 255;
+    // Reduce the signed exponent before multiplying by the logarithm.
+    int p = (log_a * (power % 255)) % 255;
     if (p < 0) p += 255;
     return global_gf.exp_table[p];
 }
