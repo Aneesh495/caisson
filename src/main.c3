@@ -19,7 +19,7 @@ fn void print_help() {
     io::printn("  server     Start S3 gateway daemon and web administrative console");
     io::printn("  bench      Run in-process Galois Field and storage microbenchmarks");
     io::printn("  inspect    Forensically decode and verify a Bitcask .data WAL log");
-    io::printn("  scrub      Trigger storage bit-rot integrity scrubber pass");
+    io::printn("  scrub      Verify regular offline WAL data segments read-only");
     io::printn("  version    Print version and build target information");
     io::printn("  help       Print this help menu");
     io::printn("");
@@ -39,7 +39,7 @@ fn int main(String[] args) {
     cli::CliConfig cfg = cli::parse_cli_args(args);
 
     if (cfg.show_version) {
-        io::printn("caisson version 1.0.0 (darwin-aarch64)");
+        io::printn("caisson version 1.0.0");
         return 0;
     }
 
