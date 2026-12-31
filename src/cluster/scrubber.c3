@@ -15,11 +15,14 @@ struct ScrubberMetrics {
     ulong corrupt_shards_detected;
     ulong shards_repaired;
     ulong scan_duration_ms;
+    ulong repair_plans_built;
+    ulong repair_plan_reuses;
 }
 
 struct Scrubber {
     ScrubberMetrics metrics;
     bool is_running;
+    erasure::RepairPlan repair_plan;
 }
 
 fn Scrubber scrubber_init() {
@@ -28,9 +31,12 @@ fn Scrubber scrubber_init() {
             .stripes_scanned = 0,
             .corrupt_shards_detected = 0,
             .shards_repaired = 0,
-            .scan_duration_ms = 0
+            .scan_duration_ms = 0,
+            .repair_plans_built = 0,
+            .repair_plan_reuses = 0
         },
-        .is_running = false
+        .is_running = false,
+        .repair_plan = (erasure::RepairPlan){ .ready = false }
     };
 }
 
@@ -102,7 +108,16 @@ fn core::Result Scrubber.scrub_stripe(
         }
     }
 
-    core::Result rec_res = rs.reconstruct(&candidate[0], &shard_valid[0], shard_size);
+    // Adjacent stripes often lose the same drive. Reuse only an exact
+    // generator/mask match, never just the shard counts.
+    if (this.repair_plan.matches(rs, &shard_valid[0])) {
+        this.metrics.repair_plan_reuses++;
+    } else {
+        core::Result prepared = rs.prepare_repair(&shard_valid[0], &this.repair_plan);
+        if (prepared.is_err()) return prepared;
+        this.metrics.repair_plans_built++;
+    }
+    core::Result rec_res = this.repair_plan.apply(&candidate[0], &shard_valid[0], shard_size);
     if (rec_res.is_err()) return rec_res;
 
     // Expected CRCs are inputs from the caller, not repair outputs. Validate
