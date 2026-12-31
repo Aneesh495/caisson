@@ -103,6 +103,68 @@ fn int run_isolated_bitcask_benchmark() {
     return 0;
 }
 
+// Compare two execution paths on the same distinct short-stripe workloads.
+// Timings exclude encoding, damage injection and byte verification in both paths.
+fn int benchmark_prepared_repairs() {
+    const usz SIZE = 257;
+    const int ITERS = 256;
+    erasure::ReedSolomon rs = erasure::reedsolomon_init(6, 3);
+    defer rs.free();
+    bool[9] mask = { false, true, false, true, true, true, true, false, true };
+    erasure::RepairPlan plan;
+    ulong begin = core::monotonic_nanos();
+    core::Result prepared = rs.prepare_repair(&mask[0], &plan);
+    ulong setup_ns = core::monotonic_nanos() - begin;
+    if (prepared.is_err()) return 1;
+
+    char[2313] bytes;
+    char[2313] expected;
+    char*[9] shards;
+    bool[9] present;
+    ulong[2] elapsed = { 0, 0 };
+    uint[2] verified = { 0, 0 };
+    for (uint trial = 0; trial < ITERS; trial++) {
+        for (uint i = 0; i < 9; i++) {
+            shards[i] = &bytes[(usz)i * SIZE];
+            for (usz j = 0; j < SIZE; j++) {
+                bytes[(usz)i * SIZE + j] =
+                    (char)(((usz)i * 17 + j * 13 + (usz)trial * 29) & 255);
+            }
+        }
+        if (rs.encode(&shards[0], SIZE).is_err()) return 1;
+        for (usz i = 0; i < 2313; i++) expected[i] = bytes[i];
+
+        for (uint pass = 0; pass < 2; pass++) {
+            // Alternate which method runs first, with identical per-stripe contents.
+            uint mode = (trial + pass) % 2;
+            for (uint i = 0; i < 9; i++) {
+                present[i] = mask[i];
+                if (!present[i]) {
+                    for (usz j = 0; j < SIZE; j++) shards[i][j] = 0xA5;
+                }
+            }
+            ulong start = core::monotonic_nanos();
+            core::Result result;
+            if (mode == 0) {
+                result = rs.reconstruct(&shards[0], &present[0], SIZE);
+            } else {
+                result = plan.apply(&shards[0], &present[0], SIZE);
+            }
+            elapsed[mode] += core::monotonic_nanos() - start;
+            if (result.is_err()) return 1;
+            for (uint i = 0; i < 9; i++) if (!present[i]) return 1;
+            for (usz i = 0; i < 2313; i++) if (bytes[i] != expected[i]) return 1;
+            verified[mode]++;
+        }
+    }
+    if (verified[0] != ITERS || verified[1] != ITERS || elapsed[0] == 0 ||
+        elapsed[1] == 0 || setup_ns == 0) return 1;
+    io::printfn("Verified matched short-stripe repairs: %d on-demand / %d prepared", verified[0], verified[1]);
+    io::printfn("Matched repair timings (ns): %d setup / %d on-demand / %d prepared",
+                setup_ns, elapsed[0], elapsed[1]);
+    return 0;
+}
+
 fn int run_bench_command() {
     io::printn("");
     io::printn("================================================================================");
@@ -235,7 +297,10 @@ fn int run_bench_command() {
         for (int i = 0; i < 6; i++) mem::free(shards[i]);
     }
 
-    // 6. Bitcask append and independently byte-verified point reads.
+    // 6. Matched short-stripe plan preparation and application.
+    if (benchmark_prepared_repairs() != 0) return 1;
+
+    // 7. Bitcask append and independently byte-verified point reads.
     if (run_isolated_bitcask_benchmark() != 0) return 1;
 
     io::printn("");

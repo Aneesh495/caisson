@@ -74,3 +74,22 @@ Measured using `tools/benchmark.py` running concurrent client threads over loopb
 * **Base Daemon Memory (RSS)**: Under 24 MB when idle.
 * **KeyDir Index Overhead**: Exactly 40 bytes per active object key, allowing over 1,000,000 live objects to be indexed in approximately 40 MB of RAM.
 * **Fixed Memory Arena Recycling**: Chunks and shards are allocated from pre-allocated fixed memory pools, preventing runtime memory fragmentation and allocator bloat.
+
+
+## Matched prepared-map repair workload
+
+The native benchmark compares 256 changing RS(6,3) synthetic stripes of 257
+bytes per shard, with the same fixed two-data/one-parity loss mask in both
+paths. Every iteration encodes the actual input, injects fresh failures, and
+checks all nine reconstructed shards byte-for-byte. The order of on-demand
+and prepared repair alternates by iteration to reduce first/second-run bias.
+Only repair call duration is accumulated; encode, damage injection, and
+verification happen outside both timed sections.
+
+The setup clock is the one-time survivor-coordinate plan preparation.
+The on-demand clock includes preparation per call, while the prepared clock
+excludes the one-time setup. The script verifies reported completed counts
+and positive durations in two independent process invocations. Neither a
+speedup threshold nor a platform-wide performance claim is part of acceptance.
+These timings measure a local synthetic coding path, not storage I/O,
+scrubber CRC overhead, or distributed recovery throughput.
