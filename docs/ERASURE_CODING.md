@@ -189,3 +189,17 @@ Healthy stripes do not change either map counter. The scrubber still stages
 only damaged buffers, checks every expected CRC, and updates original bytes and
 repair flags only after the entire reconstructed stripe agrees. A failed
 checksum therefore leaves the input intact even when its map was cached.
+
+
+### Inspect a plan independently
+
+`./build/caisson repair-plan 6 3 010111101` prints ordered survivor indices
+and each missing-row coefficient. The mask is a literal 1 (present) or 0
+(missing) for each data and parity shard, in index order. This read-only
+command accepts no shard contents or filesystem path. The separate installed
+Python verifier computes finite-field products using the literal reduction
+polynomial and verifies each coefficient row times the selected generator
+rows equals the required original generator row. It covers all recoverable
+masks for four small geometries and two maximum-size masks, without using the
+native inverse implementation as its oracle. Invalid geometry, malformed and
+unrecoverable masks fail without outputting a partial plan.

@@ -20,6 +20,7 @@ fn void print_help() {
     io::printn("  bench      Run in-process Galois Field and storage microbenchmarks");
     io::printn("  inspect    Forensically decode and verify a Bitcask .data WAL log");
     io::printn("  scrub      Verify regular offline WAL data segments read-only");
+    io::printn("  repair-plan K M mask   Inspect survivor-coordinate coefficients offline");
     io::printn("  version    Print version and build target information");
     io::printn("  help       Print this help menu");
     io::printn("");
@@ -36,6 +37,9 @@ fn void print_help() {
 }
 
 fn int main(String[] args) {
+    if (args.len > 1 && args[1] == "repair-plan") {
+        return cli::run_repair_plan_command(args);
+    }
     cli::CliConfig cfg = cli::parse_cli_args(args);
 
     if (cfg.show_version) {

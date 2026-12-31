@@ -72,6 +72,7 @@ def main():
         subprocess.run(["make", "build"], cwd=source, check=True, timeout=180)
         subprocess.run(["python3", "tools/check_wal_cli.py"], cwd=source, check=True, timeout=120)
         subprocess.run(["python3", "tools/check_benchmark.py"], cwd=source, check=True, timeout=120)
+        subprocess.run(["python3", "tools/check_repair_plan_cli.py"], cwd=source, check=True, timeout=120)
         print("Detached native C3 suite and read-only WAL CLI passed.", flush=True)
 
 if __name__ == "__main__":
