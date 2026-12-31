@@ -38,7 +38,7 @@ fn void verify_geometry(uint k, uint m, uint* recovered, uint* rejected, uint* c
     for (uint i = 0; i < n; i++) {
         shards[i] = &working[(usz)i * SHARD_BYTES];
         for (usz j = 0; j < SHARD_BYTES; j++) {
-            working[(usz)i * SHARD_BYTES + j] = (char)((i * 61 + j * 37 + k * 11 + m) & 255);
+            working[(usz)i * SHARD_BYTES + j] = (char)(((usz)i * 61 + j * 37 + (usz)k * 11 + (usz)m) & 255);
         }
     }
     assert(rs.encode(&shards[0], SHARD_BYTES).is_ok());
