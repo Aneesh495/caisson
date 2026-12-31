@@ -14,6 +14,95 @@ import caisson::erasure;
 import caisson::hash;
 import caisson::storage;
 
+extern fn char* mkdtemp(char* path);
+extern fn int unlink(char* path);
+extern fn int rmdir(char* path);
+
+// Each key has distinct deterministic bytes; validation is outside timed calls.
+fn char benchmark_byte(int record, usz offset) {
+    if (offset < 4) return (char)(((usz)record >> (offset * 8)) & 0xff);
+    return (char)(((usz)record * 131 + offset) & 0xff);
+}
+
+fn int bitcask_benchmark_workload(String directory) {
+    storage::Bitcask bc = storage::bitcask_open(directory, 64 * 1024 * 1024);
+    defer bc.close();
+    if (bc.open_status.is_err() || bc.active_offset != 0) return 1;
+
+    const int NUM_RECORDS = 1000;
+    const usz VAL_SIZE = 4096;
+    char* val = (char*)mem::malloc((sz)VAL_SIZE);
+    defer mem::free(val);
+    core::Buffer read_buf = core::buffer_init(VAL_SIZE);
+    defer read_buf.free();
+    char[64] key_buf;
+    int writes = 0;
+    int reads = 0;
+    usz verified_bytes = 0;
+    ulong write_ns = 0;
+    ulong read_ns = 0;
+
+    for (int i = 0; i < NUM_RECORDS; i++) {
+        for (usz j = 0; j < VAL_SIZE; j++) val[j] = benchmark_byte(i, j);
+        usz k_len = http::int_to_ascii((long)i, &key_buf[0]);
+        String k = (String)key_buf[0:k_len];
+        ulong start = core::monotonic_nanos();
+        core::Result status = bc.put(k, val, VAL_SIZE);
+        write_ns += core::monotonic_nanos() - start;
+        if (status.is_err()) break;
+        writes++;
+    }
+
+    if (writes == NUM_RECORDS) {
+        for (int i = 0; i < NUM_RECORDS; i++) {
+            usz k_len = http::int_to_ascii((long)i, &key_buf[0]);
+            String k = (String)key_buf[0:k_len];
+            ulong start = core::monotonic_nanos();
+            core::Result status = bc.get(k, &read_buf);
+            read_ns += core::monotonic_nanos() - start;
+            if (status.is_err() || read_buf.len != VAL_SIZE) break;
+            bool exact = true;
+            for (usz j = 0; j < VAL_SIZE; j++) {
+                if (read_buf.data[j] != benchmark_byte(i, j)) exact = false;
+            }
+            if (!exact) break;
+            reads++;
+            verified_bytes += read_buf.len;
+        }
+    }
+
+    io::printfn("Verified Bitcask records: %d writes / %d reads / %d bytes", writes, reads, (int)verified_bytes);
+    if (writes != NUM_RECORDS || reads != NUM_RECORDS || write_ns == 0 || read_ns == 0) return 1;
+    double write_secs = (double)write_ns / 1000000000.0;
+    double read_secs = (double)read_ns / 1000000000.0;
+    double mb = (double)verified_bytes / (1024.0 * 1024.0);
+    io::printfn("[BENCH] Bitcask Append WAL (1,000 x 4 KiB): %8.2f ms | %6.2f MiB/s (%0.0f IOPS)",
+        write_secs * 1000.0, mb / write_secs, (double)writes / write_secs);
+    io::printfn("[BENCH] Bitcask KeyDir Point Read:          %8.2f ms | %6.1f us latency (%0.0f IOPS)",
+        read_secs * 1000.0, (double)read_ns / 1000.0 / (double)reads, (double)reads / read_secs);
+    return 0;
+}
+
+fn int run_isolated_bitcask_benchmark() {
+    // mkdtemp creates this directory exclusively with private permissions.
+    // The fixed workload is under 64 MiB, so only segment zero can exist.
+    // Delete only our known segment and empty private directory, never a
+    // caller-selected directory or recursive path.
+    String pattern = "caisson-bench-XXXXXX";
+    char[64] dir_buffer;
+    mem::copy(&dir_buffer[0], pattern.ptr, (sz)pattern.len);
+    dir_buffer[pattern.len] = '\0';
+    if (mkdtemp(&dir_buffer[0]) == null) return 1;
+    String directory = (String)dir_buffer[0:pattern.len];
+    int status = bitcask_benchmark_workload(directory);
+    char[280] path;
+    storage::format_file_path(directory.ptr, directory.len, 0, "data", &path[0]);
+    int removed_file = unlink(&path[0]);
+    int removed_dir = rmdir(&dir_buffer[0]);
+    if (status != 0 || removed_file != 0 || removed_dir != 0) return 1;
+    return 0;
+}
+
 fn int run_bench_command() {
     io::printn("");
     io::printn("================================================================================");
@@ -146,56 +235,8 @@ fn int run_bench_command() {
         for (int i = 0; i < 6; i++) mem::free(shards[i]);
     }
 
-    // 6. Bitcask Log-Structured Append & Read Benchmark
-    {
-        String bench_dir = "bench_bitcask_tmp";
-        storage::Bitcask bc = storage::bitcask_open(bench_dir, 64 * 1024 * 1024);
-
-        const int NUM_RECORDS = 1000;
-        const usz VAL_SIZE = 4096; // 4 KB per record -> 4 MB total
-        char* val = (char*)mem::malloc((sz)VAL_SIZE);
-        for (usz i = 0; i < VAL_SIZE; i++) val[i] = (char)('A' + (i % 26));
-
-        char[64] key_buf;
-
-        // Append Benchmark
-        ulong t0 = core::monotonic_nanos();
-        for (int i = 0; i < NUM_RECORDS; i++) {
-            usz k_len = http::int_to_ascii((long)i, &key_buf[0]);
-            String k = (String)key_buf[0 : k_len];
-            bc.put(k, val, VAL_SIZE);
-        }
-        ulong t1 = core::monotonic_nanos();
-
-        ulong elapsed_ns = t1 - t0;
-        double secs = (double)elapsed_ns / 1000000000.0;
-        double mb = (double)(NUM_RECORDS * VAL_SIZE) / (1024.0 * 1024.0);
-        double mb_sec = mb / secs;
-        double iops = (double)NUM_RECORDS / secs;
-
-        io::printfn("[BENCH] Bitcask Append WAL (1,000 x 4 KB):  %8.2f ms  |  %6.2f MB/s (%0.0f IOPS)", secs * 1000.0, mb_sec, iops);
-
-        // Read Benchmark
-        core::Buffer read_buf = core::buffer_init(VAL_SIZE);
-        ulong rt0 = core::monotonic_nanos();
-        for (int i = 0; i < NUM_RECORDS; i++) {
-            usz k_len = http::int_to_ascii((long)i, &key_buf[0]);
-            String k = (String)key_buf[0 : k_len];
-            bc.get(k, &read_buf);
-        }
-        ulong rt1 = core::monotonic_nanos();
-
-        ulong relapsed_ns = rt1 - rt0;
-        double rsecs = (double)relapsed_ns / 1000000000.0;
-        double read_iops = (double)NUM_RECORDS / rsecs;
-        double latency_us = (relapsed_ns / 1000.0) / (double)NUM_RECORDS;
-
-        io::printfn("[BENCH] Bitcask KeyDir Point Read:          %8.2f ms  |  %6.1f us latency (%0.0f IOPS)", rsecs * 1000.0, latency_us, read_iops);
-
-        read_buf.free();
-        mem::free(val);
-        bc.close();
-    }
+    // 6. Bitcask append and independently byte-verified point reads.
+    if (run_isolated_bitcask_benchmark() != 0) return 1;
 
     io::printn("");
     io::printn("================================================================================");
