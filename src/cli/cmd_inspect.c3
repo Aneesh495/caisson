@@ -74,8 +74,11 @@ fn int run_inspect_command(String path) {
         }
         bool ok = computed_crc == hdr.checksum;
         if (!ok) corrupt_records++;
-        if (hdr.is_deleted == 1) tombstone_records++;
-        else active_records++;
+        if (hdr.is_deleted == 1) {
+            tombstone_records++;
+        } else {
+            active_records++;
+        }
         total_records++;
 
         io::printfn("[offset=%d] CRC=%s KEY_BYTES=%d VAL_BYTES=%d DEL=%d",
