@@ -21,6 +21,8 @@ with tempfile.TemporaryDirectory(prefix="caisson-bench-acceptance-") as director
         assert count == [("40", "40")], ("incomplete genuine repair campaign", count)
         prepared = re.findall(r"(?m)^Verified matched short-stripe repairs: (\d+) on-demand / (\d+) prepared\s*$", run.stdout)
         assert prepared == [("256", "256")], ("unverified prepared repair campaign", prepared)
+        resolution = re.findall(r"(?m)^Monotonic timer resolution \(ns\): (\d+)\s*$", run.stdout)
+        assert len(resolution) == 1 and 0 < int(resolution[0]) < 1_000_000, resolution
         durations = re.findall(r"(?m)^Matched repair timings \(ns\): (\d+) setup / (\d+) on-demand / (\d+) prepared\s*$", run.stdout)
         assert len(durations) == 1 and all(int(value) > 0 for value in durations[0])
         storage = re.findall(r"(?m)^Verified Bitcask records: (\d+) writes / (\d+) reads / (\d+) bytes\s*$", run.stdout)

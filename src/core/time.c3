@@ -32,9 +32,11 @@ struct Tm {
 
 extern fn int gettimeofday(TimeVal* tv, void* tz);
 extern fn int clock_gettime(int clk_id, TimeSpec* tp);
+extern fn int clock_getres(int clk_id, TimeSpec* tp);
 extern fn Tm* gmtime_r(long* timer, Tm* result);
 
-const int CLOCK_MONOTONIC_ID = 6; // Standard CLOCK_MONOTONIC on Darwin
+// Linux ID 6 selects CLOCK_MONOTONIC_COARSE, not the high-resolution clock.
+const int CLOCK_MONOTONIC_ID = $feat(MACOS) ? 6 : 1;
 
 // Returns current Unix timestamp in seconds.
 fn long current_time_seconds() {
@@ -53,7 +55,14 @@ fn ulong current_time_millis() {
 // Returns monotonic nanosecond timestamp for high-resolution latency measurements.
 fn ulong monotonic_nanos() {
     TimeSpec ts;
-    clock_gettime(CLOCK_MONOTONIC_ID, &ts);
+    if (clock_gettime(CLOCK_MONOTONIC_ID, &ts) != 0) return 0;
+    return ((ulong)ts.tv_sec * 1000000000) + (ulong)ts.tv_nsec;
+}
+
+// Report the actual kernel clock resolution instead of assuming nanosecond precision.
+fn ulong monotonic_resolution_nanos() {
+    TimeSpec ts;
+    if (clock_getres(CLOCK_MONOTONIC_ID, &ts) != 0) return 0;
     return ((ulong)ts.tv_sec * 1000000000) + (ulong)ts.tv_nsec;
 }
 

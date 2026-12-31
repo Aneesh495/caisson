@@ -93,3 +93,5 @@ and positive durations in two independent process invocations. Neither a
 speedup threshold nor a platform-wide performance claim is part of acceptance.
 These timings measure a local synthetic coding path, not storage I/O,
 scrubber CRC overhead, or distributed recovery throughput.
+
+The benchmark records the kernel-reported monotonic clock resolution. The Linux clock identifier is 1, not the Darwin identifier 6 (which is the coarse monotonic clock on Linux). A failed clock call or nonpositive aggregate duration cannot be reported as a benchmark observation. The installed Linux acceptance checks the reported resolution is below one millisecond; the Darwin branch is not verified by this Linux workflow.

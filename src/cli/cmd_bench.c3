@@ -114,8 +114,11 @@ fn int benchmark_prepared_repairs() {
     erasure::RepairPlan plan;
     ulong begin = core::monotonic_nanos();
     core::Result prepared = rs.prepare_repair(&mask[0], &plan);
-    ulong setup_ns = core::monotonic_nanos() - begin;
-    if (prepared.is_err()) return 1;
+    ulong end = core::monotonic_nanos();
+    ulong resolution = core::monotonic_resolution_nanos();
+    if (prepared.is_err() || begin == 0 || end < begin || resolution == 0) return 1;
+    ulong setup_ns = end - begin;
+    io::printfn("Monotonic timer resolution (ns): %d", resolution);
 
     char[2313] bytes;
     char[2313] expected;
@@ -150,8 +153,9 @@ fn int benchmark_prepared_repairs() {
             } else {
                 result = plan.apply(&shards[0], &present[0], SIZE);
             }
-            elapsed[mode] += core::monotonic_nanos() - start;
-            if (result.is_err()) return 1;
+            ulong stop = core::monotonic_nanos();
+            if (result.is_err() || start == 0 || stop < start) return 1;
+            elapsed[mode] += stop - start;
             for (uint i = 0; i < 9; i++) if (!present[i]) return 1;
             for (usz i = 0; i < 2313; i++) if (bytes[i] != expected[i]) return 1;
             verified[mode]++;
