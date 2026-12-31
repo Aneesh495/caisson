@@ -19,12 +19,12 @@ Caisson is a C3 object storage engine prototype. It combines log-structured appe
 
 ## Architectural Highlights
 
-* **Zero Dependency C3 Core**: Written from first principles with zero external runtime dependencies, compiling directly to native machine code via LLVM.
+* **Native C3 Core**: Core storage and finite-field arithmetic use C3, its standard library and the host C runtime.
 * **Systematic Reed-Solomon Erasure Coding**: Cauchy generator matrix over $GF(2^8)$, with validated bounded stripe geometry and recovery of up to $M$ known erasures. The in-memory scrubber stages repairs and validates them against supplied CRC32C metadata before publishing bytes.
-* **Log-Structured Merge WAL**: Bitcask append-only log with CRC32C records and a read-only offline segment validator. Restart index reconstruction and durable multi-node operation remain separate acceptance requirements.
+* **Local Bitcask WAL**: Append-only records with CRC32C, verified replay of contiguous segments on reopen, and record checks before returning indexed values. The local engine assumes one writer and flushes the C stream; sudden power-loss durability and multi-node consistency are separate requirements.
 * **Robin Hood In-Memory KeyDir**: Open addressing in-memory hash table for key location lookup.
 * **Native S3 REST Protocol Engine**: S3-style handlers implementing bucket management, object CRUD, ListObjectsV2 delimiter queries, multipart upload staging, and RFC 7233 byte-range streaming.
-* **Cryptographic Security**: Native AWS Signature Version 4 (SigV4) HMAC-SHA256 authentication with constant-time equality checks preventing side-channel attacks.
+* **S3 Protocol Prototype**: Includes AWS Signature Version 4 (SigV4) HMAC-SHA256 handling; the local storage acceptance suite is not a production security audit.
 * **Quorum Intersection Model**: Local quorum calculations ($W + R > N$). Intersection is not by itself a proof of distributed linearizability or fault-tolerant consensus.
 * **Embedded Interactive Console & Metrics**: Built-in dark-theme operational dashboard with a live Reed-Solomon recovery playground and Prometheus `/metrics` exposition.
 
@@ -57,13 +57,13 @@ flowchart TD
 
 Use `make bench` with the pinned compiler to measure the included synthetic storage and arithmetic workloads on your machine. No fixed latency or cross-machine throughput guarantee is made. The native Linux workflow runs the C3 tests, builds the executable, and validates offline WAL commands against independently encoded checksum fixtures.
 
-The native arithmetic suite compares all 65,536 GF products with a literal polynomial oracle, enumerates 1,736 erasure masks across 15 small configurations and verifies staged repair receipts. These tests exercise in-memory coding and local storage validation, not a distributed S3 deployment.
+The native arithmetic suite compares all 65,536 GF products with a literal polynomial oracle, enumerates 1,736 erasure masks across 15 small configurations and verifies staged repair receipts. Local storage tests cover rotated restart, 300-key mutation replay, tombstones, larger binary records, incomplete tails and read-time checksum rejection. These tests exercise in-memory coding and local storage validation, not a distributed S3 deployment.
 
 
 ## Quickstart
 
 ### Prerequisites
-* C3 compiler (`c3c` v0.8.5+)
+* C3 compiler (`c3c` v0.8.7, pinned in CI)
 * Python 3.8+ (for integration tests and client demo tools)
 
 ### 1. Build and Run Unit Tests
@@ -80,7 +80,9 @@ c3c build
 ./build/caisson bench
 ```
 
-### 3. Launch the Storage Daemon
+### 3. Launch the prototype storage daemon
+
+Use only for local development in a trusted environment; the local WAL acceptance suite does not establish production network security or distributed consistency.
 ```bash
 ./build/caisson server --port 9000 --data-dir ./caisson_data
 ```
@@ -105,7 +107,7 @@ Once running, access the services:
 ./build/caisson scrub --data-dir ./caisson_data
 ```
 
-The offline scrubber checks existing regular `.data` segments without creating a storage directory, allocating from record lengths, or rewriting records. Inspect detects truncated headers/payloads, invalid tombstone shape and CRC mismatches. This command does not attempt distributed shard repair, does not replay the index, and should be used on a quiescent directory.
+The offline scrubber checks existing regular `.data` segments without creating a storage directory, allocating from record lengths, or rewriting records. Inspect detects truncated headers/payloads, invalid tombstone shape and CRC mismatches. This command does not attempt distributed shard repair or modify the index, and should be used on a quiescent directory. For the actual local reopen contract, see [Bitcask storage invariants](docs/BITCASK_STORAGE.md).
 
 ## Native source artifact
 

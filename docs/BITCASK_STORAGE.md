@@ -1,112 +1,51 @@
-# Bitcask Log-Structured Storage Architecture
+# Bitcask storage: checked local replay and indexed reads
 
-Caisson implements a high-performance, log-structured merge storage engine based on the Bitcask design. It transforms random write workloads into sequential disk operations, delivering sustained throughput and sub-millisecond point reads.
+Caisson's native C3 storage core uses append-only log segments and an in-memory Robin Hood KeyDir. This document describes the implemented local single-writer contract. Distributed transactions, power-loss durability and production S3 security are not established by these tests.
 
----
+## Records and byte order
 
-## 1. Core Design Principles
+Every `.data` segment contains a sequence of 28-byte big-endian headers followed by key bytes and value bytes:
 
-Traditional B-Trees incur heavy random disk I/O and write amplification due to in-place page updates. Bitcask adopts an append-only log-structured architecture:
+| Offset | Bytes | Field |
+|---:|---:|---|
+| 0 | 4 | CRC32C (Castagnoli) of key concatenated with value |
+| 4 | 8 | Timestamp in seconds |
+| 12 | 4 | Key length K |
+| 16 | 8 | Value length V |
+| 24 | 1 | Tombstone flag, exactly 0 or 1 |
+| 25 | 3 | Reserved, zero |
+| 28 | K + V | Key and value payload |
 
-1. **Sequential Append Writes**: All mutations (inserts, updates, and deletes) are appended to the active data file. The operating system disk buffer cache and NVMe controllers can write sequentially at maximum hardware bandwidth.
-2. **In-Memory KeyDir Index**: All object keys, active file IDs, value byte offsets, and record sizes reside in an in-memory Robin Hood hash table.
-3. **Single Disk Seek Reads**: Every read requires at most a single direct disk seek to the exact byte offset of the data file, avoiding index traversal latency.
-4. **Fast Crash Recovery via Hint Files**: Compaction generates compact `.hint` files containing only key positions, allowing cold boot in milliseconds without scanning gigabytes of data files.
+The current KeyDir stores at most 127 key bytes, not 256; the writer rejects longer keys and inconsistent value pointer/length inputs before appending. A tombstone has zero value bytes. Empty values are distinct from deletion. Record offsets must fit the signed 64-bit seek API: for each accepted record at offset o, the next offset is o + 28 + K + V.
 
----
+The checksum is an integrity check, not an authentication code. It covers only key and value bytes; header structure is validated separately. An adversary or a structurally plausible change to uncovered metadata is not addressed by CRC32C.
 
-## 2. On-Disk Binary Record Layout
+## Restart as a deterministic reduction
 
-Every record appended to a `.data` WAL file has a fixed 28-byte header followed by variable-length key and value payloads.
+Segment IDs are six-digit nonnegative integers in filenames such as `000000.data`. An existing archive must have contiguous regular segments from zero through its highest ID. Missing, malformed or nonregular segment entries fail recovery rather than silently reviving records whose intervening tombstones disappeared.
 
-### Binary Header Structure
+Order records by (segment ID, byte offset). Let S represent the KeyDir mapping from keys to the latest live record location. For each record r:
 
-```text
- 0                   1                   2                   3
- 0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1
-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
-|                       CRC32C Checksum                         |
-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
-|                                                               |
-+                       Timestamp (8 Bytes)                     +
-|                                                               |
-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
-|                           Key Size                            |
-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
-|                                                               |
-+                       Value Size (8 Bytes)                    +
-|                                                               |
-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
-|   IsDeleted   |                   Reserved                    |
-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
-|                           Key Bytes...                        |
-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
-|                          Value Bytes...                       |
-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
-```
+- Validate complete header, bounded key length, tombstone/reserved fields, seek-range arithmetic and complete payload checksum.
+- If r is a live record, set S[r.key] to its segment, value offset, length and timestamp.
+- If r is a tombstone, remove S[r.key] if present.
 
-### Field Definitions
-* **CRC32C (4 Bytes, Big-Endian)**: Castagnoli 32-bit checksum calculated over the entire record payload ($\text{Key} \parallel \text{Value}$).
-* **Timestamp (8 Bytes, Big-Endian)**: Unix epoch seconds recording when the mutation occurred.
-* **Key Size (4 Bytes, Big-Endian)**: Length of the key in bytes (up to 256 bytes).
-* **Value Size (8 Bytes, Big-Endian)**: Length of the value payload in bytes (supporting multi-gigabyte object streams).
-* **IsDeleted (1 Byte)**: Tombstone deletion marker (`0` = active record, `1` = tombstone deletion).
-* **Reserved (3 Bytes)**: Zero-padded alignment bytes.
+This maintains the invariant that after processing any prefix, S contains exactly the latest non-deleted record for each key in that prefix. The proof is induction on the next record: only its own key's mapping changes. Timestamps are metadata, not the replay ordering authority; adjacent updates can share a second.
 
----
+Payload validation uses a 4 KiB streaming scratch buffer so record lengths do not directly allocate a value during recovery. Recovery scans all bytes once, uses expected hash-map operations per record and stores O(number of live keys) entries. Success resumes the highest segment at its verified end. Failure frees the partial index, leaves the writer closed and preserves all existing log bytes. The offline inspector can report an incomplete final record; it does not truncate or repair it automatically.
 
-## 3. Robin Hood KeyDir Index
+## Indexed reads
 
-To ensure deterministic $O(1)$ read performance with minimal memory overhead, Caisson implements an in-memory Robin Hood open addressing hash table for the KeyDir.
+The KeyDir records exact key bytes, file ID, value offset, value length and timestamp. A read seeks back to the complete record, matches header/key metadata against the selected entry, reads the declared payload and recomputes its CRC. Corrupted or incomplete records return an error and leave the output's visible length zero; no corrupt bytes are published as a successful value. Successful reads perform one seek and consume the record header/key and payload.
 
-### The Robin Hood Principle
-In standard linear probing, hash collision clustering causes high variance in search latency. Robin Hood hashing equalizes probe sequence lengths (PSL) by "taking from the rich and giving to the poor":
-* When inserting a key, if the current element has a smaller PSL than the incoming key, the incoming key takes the slot and the existing element is pushed down.
-* This drastically bounds the maximum PSL and search variance across high load factors (up to 85%).
+Robin Hood open addressing stores each entry's probe sequence length. In insertion, an entry displaces a resident only when its current probe distance is larger; backward-shift deletion preserves probe search boundaries. The early-out condition is that an empty slot or smaller resident distance proves absence along the current probe sequence. Expected lookups are constant time under a reasonable hash distribution and bounded load; worst-case probe length is not constant. Resizing at around 70% redistributes live entries. The actual entry includes an inline 128-byte key buffer, not a 40-byte packed descriptor.
 
-### KeyDir Entry Layout
-Each slot in the KeyDir occupies 40 bytes:
-* `key_hash` (uint32)
-* `file_id` (uint32)
-* `val_pos` (uint64)
-* `val_size` (uint64)
-* `timestamp` (int64)
-* `key_ptr` and `key_len` (16 bytes)
+## Writer and durability boundary
 
----
+Writes are sequential append operations. A record is published to the in-memory index only after checked writes and `fflush` succeed. A failed or ambiguous append closes the writer; a later reopen must re-validate the bytes rather than continue after an unknown tail. Rotation occurs before appending to a nonempty segment whose configured size limit would be exceeded; a single record may exceed the target segment size. Segment IDs cannot exceed 999999.
 
-## 4. Background Compactor and Hint Files
+`fflush` is not `fsync`: the supported evidence is clean close/reopen and checked stream I/O, not a guarantee against sudden power loss. No cross-process write coordination or distributed commit protocol is asserted. Compaction/hints are separate from authoritative replay: the current reopen path ignores hints and verifies the original segments.
 
-As objects are updated or deleted, stale records accumulate in older `.data` files. Caisson's compactor runs periodically or on demand:
+## Reproducible evidence
 
-```mermaid
-flowchart LR
-    OldLogs["Historical Logs (000000.data, 000001.data)"] --> Compactor["Compactor Engine"]
-    Compactor --> LiveRecords["Live Filtered Records"]
-    Compactor --> HintFile["Compact 000002.hint"]
-    Compactor --> NewLog["Consolidated 000002.data"]
-```
-
-1. The compactor reads historical immutable data files sequentially.
-2. For each record, it queries the KeyDir. If the record is tombstoned or superceded by a newer timestamp, it is discarded.
-3. Live records are written to a consolidated new data file.
-4. Concurrently, a `.hint` file is generated containing only the key metadata and byte offsets.
-
-### Hint Record Binary Format
-```text
-[Timestamp: 8B][KeySize: 4B][ValSize: 8B][ValPos: 8B][Key Bytes: KeySize B]
-```
-
-On server restart, Caisson reads the tiny `.hint` files directly into RAM in under 5 milliseconds, avoiding the need to parse gigabytes of raw data payloads.
-
----
-
-## 5. Performance Benchmarks
-
-Measured on Apple Silicon arm64 (single NVMe disk):
-
-| Workload | Records | Payload Size | Latency | Throughput |
-|:---|:---:|:---:|:---:|:---:|
-| Sequential WAL Append | 1,000 | 4 KB | 14.3 ms | **272.86 MB/s (69,852 IOPS)** |
-| KeyDir Point Read | 1,000 | 4 KB | **11.2 μs** | **89,166 IOPS** |
-| Compaction Read-Filter-Write | 10,000 | 4 KB | 118.5 ms | **337.55 MB/s** |
+Run `make test` using the pinned C3 compiler, followed by `make build` and `python3 tools/check_wal_cli.py`. Native tests exercise overwrite/delete/empty values across rotated segments, a 300-key independent mutation model (300 inserts, 100 updates, 60 deletes and one 5,001-byte binary record), exact key bounds, missing segments, incomplete tails and read-time checksum rejection. The offline suite independently encodes CRC32C WAL fixtures. These are local correctness checks; `make bench` is a separate synthetic measurement, not a fixed hardware-independent throughput claim.
