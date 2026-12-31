@@ -55,9 +55,9 @@ flowchart TD
 
 ## Microbenchmarks and verification
 
-Use `make bench` with the pinned compiler to measure the included synthetic storage and arithmetic workloads on your machine. The Bitcask benchmark creates a fresh private directory per invocation, reads back each key-specific 4 KiB payload, and counts only verified completed operations. Reported local call times exclude fixture generation and byte comparison, include the native call's own record checks and C-stream flush, and do not imply fsync durability. No fixed latency or cross-machine throughput guarantee is made. The native Linux workflow runs the C3 tests, builds the executable, and validates offline WAL commands against independently encoded checksum fixtures.
+Use `make build && ./build/caisson bench` with the pinned compiler to measure the included synthetic storage and arithmetic workloads on your machine. The Bitcask benchmark creates a fresh private directory per invocation, reads back each key-specific 4 KiB payload, and counts only verified completed operations. Reported local call times exclude fixture generation and byte comparison, include the native call's own record checks and C-stream flush, and do not imply fsync durability. No fixed latency or cross-machine throughput guarantee is made. The native Linux workflow runs the C3 tests, builds the executable, and validates offline WAL commands against independently encoded checksum fixtures.
 
-The native arithmetic suite compares all 65,536 GF products with a literal polynomial oracle, enumerates 1,736 erasure masks across 15 small configurations and verifies staged repair receipts. Local storage tests cover rotated restart, 300-key mutation replay, tombstones, larger binary records, incomplete tails and read-time checksum rejection. These tests exercise in-memory coding and local storage validation, not a distributed S3 deployment.
+The native arithmetic suite compares all 65,536 GF products with a literal polynomial oracle, enumerates 1,736 erasure masks across 15 small configurations and verifies staged repair receipts. The prepared repair path now exposes a read-only coefficient plan. In the installed native acceptance, an independent polynomial oracle verifies 174 plans and ten invalid inputs, including maximum-size masks. The same checks run after building the detached source archive. Local storage tests cover rotated restart, 300-key mutation replay, tombstones, larger binary records, incomplete tails and read-time checksum rejection. These tests exercise in-memory coding and local storage validation, not a distributed S3 deployment.
 
 
 ## Quickstart
@@ -99,6 +99,17 @@ Once running, access the services:
 ```
 
 ---
+
+## Inspect a reusable erasure repair plan
+
+```sh
+make build
+./build/caisson repair-plan 6 3 010111101
+```
+
+The mask marks missing (0) and present (1) shards in index order. The output lists the selected survivors and each missing shard's finite-field coefficient row. It reads no shard file and makes no storage changes. See [erasure coding and the survivor-coordinate map](docs/ERASURE_CODING.md) for the derivation, checked geometry and integrity boundary.
+
+The installed short-stripe benchmark compares on-demand and prepared repairs on the same 256 changing RS(6,3) stripes per path with all output bytes checked. The two direct Linux final-CI runs for commit `d09f1a68e06703373e5b42d1a43f5baa0c0b3d59` observed 1.436 ms versus 0.957 ms, and 0.874 ms versus 0.617 ms, with approximately 2.4 microseconds of separate one-time plan setup. These are specific 257-byte synthetic shard workloads, excluding encode, damage injection, checksums and storage I/O; they are not general acceleration claims. [Exact CI observation](https://github.com/Aneesh495/caisson/actions/runs/53051883612).
 
 ## Read-only offline WAL inspection
 
