@@ -34,6 +34,8 @@ jobs:
         run: make test
       - name: Build native executable
         run: make build
+      - name: Verify actual benchmark repair workload
+        run: python3 tools/check_benchmark.py
       - name: Verify offline WAL commands
         run: python3 tools/check_wal_cli.py
       - name: Verify detached native source capsule
