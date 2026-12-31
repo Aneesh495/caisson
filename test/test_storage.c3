@@ -198,3 +198,104 @@ fn void test_bitcask_reopen_rejects_incomplete_tail_without_rewriting() @test {
     libc::fseek(fp, 0, 2);
     assert(libc::ftell(fp) == before);
 }
+
+// Independent storage replay controls: corrupt a valid local payload without
+// changing its size and verify that the current read never returns it.
+fn void test_bitcask_get_checks_current_record_crc() @test {
+    char[64] dir_buffer;
+    String directory = fresh_storage_dir(&dir_buffer[0]);
+    defer clean_storage_dir(directory);
+    storage::Bitcask bc = storage::bitcask_open(directory, 1024);
+    defer bc.close();
+    char[5] payload = { 'a', 0, 'b', 0, 'c' };
+    assert(bc.put("binary", &payload[0], payload.len).is_ok());
+    core::Buffer out = core::buffer_init(16);
+    defer out.free();
+    assert(bc.get("binary", &out).is_ok());
+    assert(out.len == payload.len && out.data[1] == 0 && out.data[4] == 'c');
+    char[280] file_path;
+    storage::format_file_path(directory.ptr, directory.len, 0, "data", &file_path[0]);
+    libc::CFile fp = libc::fopen((ZString)&file_path[0], "r+b");
+    assert(fp != null);
+    assert(libc::fseek(fp, -1, 2) == 0);
+    char altered = 'd';
+    assert(libc::fwrite(&altered, 1, 1, fp) == 1);
+    assert(libc::fclose(fp) == 0);
+    core::Result read = bc.get("binary", &out);
+    assert(read.code == core::StorageError.CHECKSUM_MISMATCH, "read must not publish corrupted payload");
+    assert(out.len == 0);
+    bc.close();
+    bc = storage::bitcask_open(directory, 1024);
+    assert(bc.active_file == null);
+    assert(bc.open_status.code == core::StorageError.CHECKSUM_MISMATCH);
+}
+
+fn void test_bitcask_missing_segment_does_not_create_or_repair() @test {
+    char[64] dir_buffer;
+    String directory = fresh_storage_dir(&dir_buffer[0]);
+    defer clean_storage_dir(directory);
+    char[280] file_path;
+    storage::format_file_path(directory.ptr, directory.len, 2, "data", &file_path[0]);
+    libc::CFile fp = libc::fopen((ZString)&file_path[0], "wb");
+    assert(fp != null);
+    assert(libc::fclose(fp) == 0);
+    storage::Bitcask bc = storage::bitcask_open(directory, 1024);
+    defer bc.close();
+    assert(bc.active_file == null);
+    assert(bc.open_status.code == core::StorageError.CORRUPTED_DATA);
+    storage::format_file_path(directory.ptr, directory.len, 0, "data", &file_path[0]);
+    fp = libc::fopen((ZString)&file_path[0], "rb");
+    assert(fp == null);
+}
+
+fn String numbered_key(uint id, char* buffer) {
+    buffer[0] = 'k';
+    buffer[1] = (char)('0' + id / 100);
+    buffer[2] = (char)('0' + (id / 10) % 10);
+    buffer[3] = (char)('0' + id % 10);
+    return (String)buffer[0:4];
+}
+
+fn void test_bitcask_replay_independent_mutation_model() @test {
+    char[64] dir_buffer;
+    String directory = fresh_storage_dir(&dir_buffer[0]);
+    defer clean_storage_dir(directory);
+    storage::Bitcask bc = storage::bitcask_open(directory, 2048);
+    defer bc.close();
+    char[4] key;
+    String initial = "first";
+    String changed = "changed";
+    for (uint i = 0; i < 300; i++) {
+        assert(bc.put(numbered_key(i, &key[0]), initial.ptr, initial.len).is_ok());
+    }
+    for (uint i = 0; i < 300; i += 3) {
+        assert(bc.put(numbered_key(i, &key[0]), changed.ptr, changed.len).is_ok());
+    }
+    for (uint i = 0; i < 300; i += 5) {
+        assert(bc.delete(numbered_key(i, &key[0])).is_ok());
+    }
+    char[5001] large;
+    for (usz i = 0; i < large.len; i++) large[i] = (char)(i & 255);
+    assert(bc.put("large", &large[0], large.len).is_ok());
+    uint last_id = bc.active_file_id;
+    assert(last_id >= 6 && last_id < 32);
+    bc.close();
+    bc = storage::bitcask_open(directory, 2048);
+    assert(bc.active_file_id == last_id);
+    assert(bc.keydir.count == 241);
+    core::Buffer out = core::buffer_init(32);
+    defer out.free();
+    for (uint i = 0; i < 300; i++) {
+        core::Result result = bc.get(numbered_key(i, &key[0]), &out);
+        if (i % 5 == 0) {
+            assert(result.code == core::StorageError.NOT_FOUND);
+        } else {
+            assert(result.is_ok());
+            String expect = i % 3 == 0 ? changed : initial;
+            assert(out.as_string() == expect);
+        }
+    }
+    assert(bc.get("large", &out).is_ok());
+    assert(out.len == large.len);
+    for (usz i = 0; i < large.len; i++) assert(out.data[i] == large[i]);
+}
