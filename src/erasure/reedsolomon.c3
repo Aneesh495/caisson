@@ -20,6 +20,10 @@ struct ReedSolomon {
 fn ReedSolomon reedsolomon_init(uint data_shards, uint parity_shards) {
     uint k = data_shards > 0 ? data_shards : 4;
     uint m = parity_shards > 0 ? parity_shards : 2;
+    if ((ulong)k + (ulong)m > (ulong)core::MAX_SHARDS_PER_STRIPE) {
+        return (ReedSolomon){ .data_shards = 0, .parity_shards = 0,
+            .total_shards = 0, .matrix = math::matrix_init(0, 0) };
+    }
     uint total = k + m;
 
     math::gf_init();
@@ -57,11 +61,29 @@ fn void ReedSolomon.free(&this) {
     this.total_shards = 0;
 }
 
+// A stripe descriptor is valid only within the native storage geometry.
+fn bool ReedSolomon.is_valid(this) {
+    return this.data_shards > 0 && this.parity_shards > 0
+        && (ulong)this.data_shards + (ulong)this.parity_shards == (ulong)this.total_shards
+        && this.total_shards <= core::MAX_SHARDS_PER_STRIPE
+        && this.matrix.data != null && this.matrix.rows == this.total_shards
+        && this.matrix.cols == this.data_shards;
+}
+
+// All buffers must be non-null and disjoint, including writable missing shards.
+// Length and non-overlap remain caller preconditions for this pointer API.
+fn bool ReedSolomon.buffers_present(this, char** shards) {
+    for (uint i = 0; i < this.total_shards; i++) {
+        if (shards[i] == null) return false;
+    }
+    return true;
+}
+
 // Encodes K data shards into M parity shards.
 // shards array must have size K + M, with shards[0..K-1] pointing to input data
 // and shards[K..K+M-1] pointing to pre-allocated parity buffers of shard_size bytes.
 fn core::Result ReedSolomon.encode(this, char** shards, usz shard_size) {
-    if (shards == null || shard_size == 0) {
+    if (!this.is_valid() || shards == null || shard_size == 0 || !this.buffers_present(shards)) {
         return core::result_err(core::StorageError.INVALID_ARGUMENT, "Invalid shard buffers");
     }
 
@@ -70,10 +92,6 @@ fn core::Result ReedSolomon.encode(this, char** shards, usz shard_size) {
 
     for (uint p = 0; p < m; p++) {
         char* parity_buf = shards[k + p];
-        if (parity_buf == null) {
-            return core::result_err(core::StorageError.INVALID_ARGUMENT, "Null parity buffer");
-        }
-
         // Zero out parity buffer prior to accumulation
         for (usz i = 0; i < shard_size; i++) {
             parity_buf[i] = 0;
@@ -82,9 +100,6 @@ fn core::Result ReedSolomon.encode(this, char** shards, usz shard_size) {
         uint matrix_row = k + p;
         for (uint d = 0; d < k; d++) {
             char* data_buf = shards[d];
-            if (data_buf == null) {
-                return core::result_err(core::StorageError.INVALID_ARGUMENT, "Null data buffer");
-            }
             char factor = this.matrix.get(matrix_row, d);
             math::gf_vec_mul_add(parity_buf, data_buf, factor, shard_size);
         }
@@ -96,7 +111,7 @@ fn core::Result ReedSolomon.encode(this, char** shards, usz shard_size) {
 // Reconstructs missing data and parity shards from any surviving K shards.
 // shard_present is an array of K + M booleans indicating which shards are intact.
 fn core::Result ReedSolomon.reconstruct(this, char** shards, bool* shard_present, usz shard_size) {
-    if (shards == null || shard_present == null || shard_size == 0) {
+    if (!this.is_valid() || shards == null || shard_present == null || shard_size == 0) {
         return core::result_err(core::StorageError.INVALID_ARGUMENT, "Invalid arguments");
     }
 
@@ -114,6 +129,10 @@ fn core::Result ReedSolomon.reconstruct(this, char** shards, bool* shard_present
                                 "Insufficient surviving shards to reconstruct stripe");
     }
 
+    if (!this.buffers_present(shards)) {
+        return core::result_err(core::StorageError.INVALID_ARGUMENT, "Null shard buffer");
+    }
+
     // Check if all data shards are already present
     bool all_data_present = true;
     for (uint d = 0; d < k; d++) {
@@ -123,49 +142,46 @@ fn core::Result ReedSolomon.reconstruct(this, char** shards, bool* shard_present
         }
     }
 
-    if (all_data_present) {
-        // Only parity shards are missing: re-encode directly from data shards
-        return this.encode(shards, shard_size);
-    }
+    if (!all_data_present) {
+        // One or more data shards are missing: invert surviving submatrix
+        math::Matrix sub = math::matrix_init(k, k);
+        defer sub.free();
 
-    // One or more data shards are missing: invert surviving submatrix
-    math::Matrix sub = math::matrix_init(k, k);
-    defer sub.free();
+        char** sub_shards = (char**)mem::malloc((sz)(k * (usz)char*::size));
+        defer mem::free(sub_shards);
 
-    char** sub_shards = (char**)mem::malloc((sz)(k * (usz)char*::size));
-    defer mem::free(sub_shards);
-
-    uint sub_row = 0;
-    for (uint i = 0; i < total && sub_row < k; i++) {
-        if (shard_present[i]) {
-            for (uint c = 0; c < k; c++) {
-                sub.set(sub_row, c, this.matrix.get(i, c));
+        uint sub_row = 0;
+        for (uint i = 0; i < total && sub_row < k; i++) {
+            if (shard_present[i]) {
+                for (uint c = 0; c < k; c++) {
+                    sub.set(sub_row, c, this.matrix.get(i, c));
+                }
+                sub_shards[sub_row] = shards[i];
+                sub_row++;
             }
-            sub_shards[sub_row] = shards[i];
-            sub_row++;
         }
-    }
 
-    math::Matrix inverted = sub.invert();
-    defer inverted.free();
+        math::Matrix inverted = sub.invert();
+        defer inverted.free();
 
-    if (inverted.rows == 0) {
-        return core::result_err(core::StorageError.INTERNAL_ERROR, "Singular submatrix encountered");
-    }
+        if (inverted.rows == 0 || inverted.data == null) {
+            return core::result_err(core::StorageError.INTERNAL_ERROR, "Singular submatrix encountered");
+        }
 
-    // Allocate temporary buffers for missing data shards to avoid in-place corruption
-    for (uint d = 0; d < k; d++) {
-        if (!shard_present[d]) {
-            char* recovered_buf = shards[d];
-            for (usz i = 0; i < shard_size; i++) {
-                recovered_buf[i] = 0;
+        // Recover into disjoint missing buffers; selected survivor pointers remain intact.
+        for (uint d = 0; d < k; d++) {
+            if (!shard_present[d]) {
+                char* recovered_buf = shards[d];
+                for (usz i = 0; i < shard_size; i++) {
+                    recovered_buf[i] = 0;
+                }
+
+                for (uint r = 0; r < k; r++) {
+                    char factor = inverted.get(d, r);
+                    math::gf_vec_mul_add(recovered_buf, sub_shards[r], factor, shard_size);
+                }
+                shard_present[d] = true;
             }
-
-            for (uint r = 0; r < k; r++) {
-                char factor = inverted.get(d, r);
-                math::gf_vec_mul_add(recovered_buf, sub_shards[r], factor, shard_size);
-            }
-            shard_present[d] = true;
         }
     }
 

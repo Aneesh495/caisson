@@ -125,3 +125,16 @@ fn void test_invalid_stripe_geometry() @test {
     defer invalid.free();
     assert(invalid.total_shards == 0);
 }
+
+fn void test_reconstruct_invalid_destination_preserves_flags() @test {
+    erasure::ReedSolomon rs = erasure::reedsolomon_init(2, 1);
+    defer rs.free();
+    char[4] first = { 1, 2, 3, 4 };
+    char[4] second = { 5, 6, 7, 8 };
+    char*[3] shards = { &first[0], &second[0], null };
+    bool[3] present = { true, true, false };
+    core::Result result = rs.reconstruct(&shards[0], &present[0], 4);
+    assert(result.code == core::StorageError.INVALID_ARGUMENT);
+    assert(present[0] && present[1] && !present[2]);
+    assert(first[0] == 1 && second[3] == 8);
+}
