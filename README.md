@@ -1,12 +1,10 @@
 # Caisson
 
 [![Language](https://img.shields.io/badge/Language-C3-00599C.svg)](https://c3-lang.org)
-[![Build Status](https://img.shields.io/badge/Build-Passing-brightgreen.svg)]()
-[![Tests](https://img.shields.io/badge/Tests-46%2F46%20Passed-success.svg)]()
-[![Architecture](https://img.shields.io/badge/Arch-arm64%20%7C%20x86__64-blue.svg)]()
+[![Native C3 CI](https://github.com/Aneesh495/caisson/actions/workflows/native-c3.yml/badge.svg)](https://github.com/Aneesh495/caisson/actions/workflows/native-c3.yml)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-Caisson is a high-performance, distributed object storage engine implemented in C3. It combines log-structured append storage (Bitcask WAL), systematic Reed-Solomon erasure coding over finite fields ($GF(2^8)$), consistent hashing with 256 virtual nodes, and native Amazon S3 REST protocol compatibility.
+Caisson is a C3 object storage engine prototype. It combines log-structured append storage (Bitcask WAL), systematic Reed-Solomon erasure coding over finite fields ($GF(2^8)$), consistent hashing with 256 virtual nodes, and a native S3-style REST handler implementation.
 
 ```text
    ____      _                            
@@ -22,12 +20,12 @@ Caisson is a high-performance, distributed object storage engine implemented in 
 ## Architectural Highlights
 
 * **Zero Dependency C3 Core**: Written from first principles with zero external runtime dependencies, compiling directly to native machine code via LLVM.
-* **Systematic Reed-Solomon Erasure Coding**: Cauchy generator matrix over $GF(2^8)$ guaranteeing non-singular sub-matrices and instant recovery from up to $M$ simultaneous drive crashes or bit-rot corruptions.
-* **Log-Structured Merge WAL**: Bitcask append-only write-ahead log achieving 270+ MB/s sequential writes (70,000+ IOPS) with CRC32C checksum verification.
-* **Robin Hood In-Memory KeyDir**: Open addressing hash table with bounded probe sequence length delivering 11.2 microsecond point reads (89,000+ IOPS).
-* **Native S3 REST Protocol Engine**: Complete compatibility with Amazon S3 APIs, supporting bucket management, object CRUD, ListObjectsV2 delimiter queries, multipart upload staging, and RFC 7233 byte-range streaming.
+* **Systematic Reed-Solomon Erasure Coding**: Cauchy generator matrix over $GF(2^8)$, with validated bounded stripe geometry and recovery of up to $M$ known erasures. The in-memory scrubber stages repairs and validates them against supplied CRC32C metadata before publishing bytes.
+* **Log-Structured Merge WAL**: Bitcask append-only log with CRC32C records and a read-only offline segment validator. Restart index reconstruction and durable multi-node operation remain separate acceptance requirements.
+* **Robin Hood In-Memory KeyDir**: Open addressing in-memory hash table for key location lookup.
+* **Native S3 REST Protocol Engine**: S3-style handlers implementing bucket management, object CRUD, ListObjectsV2 delimiter queries, multipart upload staging, and RFC 7233 byte-range streaming.
 * **Cryptographic Security**: Native AWS Signature Version 4 (SigV4) HMAC-SHA256 authentication with constant-time equality checks preventing side-channel attacks.
-* **Strict Quorum Consistency**: Linearizable read-after-write semantics ($W + R > N$) preventing split-brain states across network partitions.
+* **Quorum Intersection Model**: Local quorum calculations ($W + R > N$). Intersection is not by itself a proof of distributed linearizability or fault-tolerant consensus.
 * **Embedded Interactive Console & Metrics**: Built-in dark-theme operational dashboard with a live Reed-Solomon recovery playground and Prometheus `/metrics` exposition.
 
 ---
@@ -55,21 +53,12 @@ flowchart TD
 
 ---
 
-## Microbenchmark Performance
+## Microbenchmarks and verification
 
-Benchmarked on Apple Silicon arm64 with NVMe storage:
+Use `make bench` with the pinned compiler to measure the included synthetic storage and arithmetic workloads on your machine. No fixed latency or cross-machine throughput guarantee is made. The native Linux workflow runs the C3 tests, builds the executable, and validates offline WAL commands against independently encoded checksum fixtures.
 
-| Component | Target Buffer | Elapsed | Throughput | Operations/Sec |
-|:---|:---:|:---:|:---:|:---:|
-| **$GF(2^8)$ Vector Kernel** | 16 MB | 7.04 ms | **2.22 GB/s** | N/A |
-| **CRC32C Hardware Checksum**| 16 MB | 41.58 ms | **0.38 GB/s** | N/A |
-| **SHA-256 Digest** | 8 MB | 42.66 ms | **187.55 MB/s** | N/A |
-| **RS(4, 2) Cauchy Encode** | 40 MB | 47.59 ms | **840.58 MB/s** | 21,014 stripes/s |
-| **RS(4, 2) Dual Shard Repair**| 40 MB | 46.67 ms | **857.03 MB/s** | 21,425 repairs/s |
-| **Bitcask Sequential Append**| 1,000 x 4 KB | 14.32 ms | **272.86 MB/s** | **69,852 IOPS** |
-| **Bitcask KeyDir Point Read**| 1,000 x 4 KB | 11.28 ms | **11.2 μs / op** | **88,652 IOPS** |
+The native arithmetic suite compares all 65,536 GF products with a literal polynomial oracle, enumerates 1,736 erasure masks across 15 small configurations and verifies staged repair receipts. These tests exercise in-memory coding and local storage validation, not a distributed S3 deployment.
 
----
 
 ## Quickstart
 
@@ -79,7 +68,7 @@ Benchmarked on Apple Silicon arm64 with NVMe storage:
 
 ### 1. Build and Run Unit Tests
 ```bash
-# Run the complete test suite (46 unit tests across all layers)
+# Run the complete test suite (native tests across all layers)
 c3c test
 
 # Compile production release binary
@@ -108,6 +97,19 @@ Once running, access the services:
 ```
 
 ---
+
+## Read-only offline WAL inspection
+
+```bash
+./build/caisson inspect ./caisson_data/000000.data
+./build/caisson scrub --data-dir ./caisson_data
+```
+
+The offline scrubber checks existing regular `.data` segments without creating a storage directory, allocating from record lengths, or rewriting records. Inspect detects truncated headers/payloads, invalid tombstone shape and CRC mismatches. This command does not attempt distributed shard repair, does not replay the index, and should be used on a quiescent directory.
+
+## Native source artifact
+
+The native CI workflow also creates a normalized tar of the committed source, tests, local verification tools and MIT license; it rebuilds the extracted tree and reruns the full native and WAL CLI acceptance suite. A SHA-256 and per-file manifest accompany the CI artifact. This is source evidence, not a versioned release.
 
 ## Using with Amazon S3 Clients
 
@@ -200,7 +202,7 @@ caisson/
 │   ├── s3/                   # S3 protocol gateway, XML serializers, and REST handlers
 │   ├── web/                  # Embedded administrative dashboard and Prometheus exporter
 │   └── cli/                  # CLI command implementations (server, bench, inspect, scrub)
-├── test/                     # Comprehensive test suites (46 unit tests)
+├── test/                     # Comprehensive test suites (native tests)
 │   ├── test_core.c3          # Tests for arena, buffer, pool, endianness, UUID
 │   ├── test_math.c3          # Tests for GF(256) axioms, vector kernels, Gauss-Jordan
 │   ├── test_erasure.c3       # Tests for RS(4, 2) and RS(6, 3) multi-failure recovery
@@ -208,7 +210,7 @@ caisson/
 │   ├── test_storage.c3       # Tests for Bitcask WAL, Robin Hood KeyDir, and CAS
 │   ├── test_index.c3         # Tests for bucket catalog, Radix trie, and MVCC
 │   ├── test_multipart.c3     # Tests for multipart staging and composite ETags
-│   ├── test_cluster.c3       # Tests for hash ring, quorum linearizability, scrubber
+│   ├── test_cluster.c3       # Tests for hash ring, quorum intersection, scrubber
 │   ├── test_http.c3          # Tests for HTTP parser, byte ranges, response serialization
 │   ├── test_s3_xml.c3        # Tests for S3 XML formatting and multipart XML parsing
 │   ├── test_s3_router.c3     # Tests for S3 path routing and end-to-end REST lifecycle

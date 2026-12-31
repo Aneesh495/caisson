@@ -36,3 +36,11 @@ jobs:
         run: make build
       - name: Verify offline WAL commands
         run: python3 tools/check_wal_cli.py
+      - name: Verify detached native source capsule
+        run: python3 tools/native_source_kit.py --output artifacts/native-source
+      - name: Upload native source evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: caisson-native-source
+          path: artifacts/native-source
+          if-no-files-found: error
