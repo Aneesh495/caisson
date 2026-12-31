@@ -290,8 +290,9 @@ fn core::Result Bitcask.put(&this, String key, char* val_data, usz val_len) {
 // Retrieve the current verified index location. The index is never exposed
 // after a failed open or ambiguous append.
 fn core::Result Bitcask.get(&this, String key, core::Buffer* out_val) {
-    if (this.active_file == null) return core::result_err(core::StorageError.CLOSED, "Storage engine not open");
     if (out_val == null || key.len > MAX_KEY_BYTES) return core::result_err(core::StorageError.INVALID_ARGUMENT, "Invalid read");
+    out_val.clear();
+    if (this.active_file == null) return core::result_err(core::StorageError.CLOSED, "Storage engine not open");
     KeyDirEntry* entry = this.keydir.get(key);
     if (entry == null) return core::result_err(core::StorageError.NOT_FOUND, "Key does not exist in storage");
 
@@ -300,17 +301,44 @@ fn core::Result Bitcask.get(&this, String key, core::Buffer* out_val) {
     libc::CFile fp = libc::fopen((ZString)&file_path[0], "rb");
     if (fp == null) return core::result_err(core::StorageError.IO_ERROR, "Failed to open data file for reading");
     defer libc::fclose(fp);
-    if (libc::fseek(fp, (long)entry.val_pos, 0) != 0) {
-        return core::result_err(core::StorageError.IO_ERROR, "Failed to seek to value");
+
+    // Resolve the complete record, not merely its value. Replay validates
+    // old bytes once; this check prevents later media damage from escaping.
+    ulong prefix = (ulong)RECORD_HEADER_SIZE + (ulong)key.len;
+    if (entry.val_pos < prefix || entry.val_pos > MAX_FILE_OFFSET ||
+        entry.val_size > MAX_FILE_OFFSET - entry.val_pos ||
+        libc::fseek(fp, (long)(entry.val_pos - prefix), 0) != 0) {
+        return core::result_err(core::StorageError.CORRUPTED_DATA, "Invalid indexed record offset");
+    }
+    char[RECORD_HEADER_SIZE] hdr_buf;
+    if (libc::fread(&hdr_buf[0], 1, RECORD_HEADER_SIZE, fp) != RECORD_HEADER_SIZE) {
+        return core::result_err(core::StorageError.CORRUPTED_DATA, "Incomplete indexed record header");
+    }
+    RecordHeader hdr = deserialize_record_header(&hdr_buf[0]);
+    if (hdr.key_size != key.len || hdr.val_size != entry.val_size ||
+        hdr.timestamp != entry.timestamp || hdr.is_deleted != 0 ||
+        hdr_buf[25] != 0 || hdr_buf[26] != 0 || hdr_buf[27] != 0) {
+        return core::result_err(core::StorageError.CORRUPTED_DATA, "Indexed record metadata mismatch");
+    }
+    char[128] key_buf;
+    if (key.len > 0 && libc::fread(&key_buf[0], 1, key.len, fp) != key.len) {
+        return core::result_err(core::StorageError.CORRUPTED_DATA, "Incomplete indexed record key");
+    }
+    if ((String)key_buf[0:key.len] != key) {
+        return core::result_err(core::StorageError.CORRUPTED_DATA, "Indexed record key mismatch");
     }
 
-    out_val.clear();
-    out_val.ensure_capacity((usz)entry.val_size);
-    if (entry.val_size > 0) {
-        usz bytes_read = libc::fread(out_val.data, 1, (usz)entry.val_size, fp);
-        if (bytes_read != (usz)entry.val_size) return core::result_err(core::StorageError.IO_ERROR, "Failed to read complete value payload");
-        out_val.len = (usz)entry.val_size;
+    uint computed = key.len > 0 ? hash::crc32c_calculate(&key_buf[0], key.len) : 0;
+    out_val.ensure_capacity((usz)hdr.val_size);
+    if (hdr.val_size > 0) {
+        usz bytes_read = libc::fread(out_val.data, 1, (usz)hdr.val_size, fp);
+        if (bytes_read != (usz)hdr.val_size) {
+            return core::result_err(core::StorageError.CORRUPTED_DATA, "Incomplete indexed value");
+        }
+        computed = hash::crc32c_update(computed, out_val.data, bytes_read);
     }
+    if (computed != hdr.checksum) return core::result_err(core::StorageError.CHECKSUM_MISMATCH, "Indexed record checksum mismatch");
+    out_val.len = (usz)hdr.val_size;
     this.total_reads++;
     return core::result_ok();
 }
